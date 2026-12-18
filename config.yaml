@@ -1,0 +1,276 @@
+# 由界面「设置」页保存的配置（原文件已备份为 config.yaml.bak）
+app: {name: ashare-stock-planner, display_name: A股选股与交易计划追踪插件, timezone: Asia/Shanghai, locale: zh-CN, log_level: INFO}
+paths: {data_dir: data, cache_dir: data/cache, db_dir: data/db, export_dir: data/exports, log_dir: logs, database_file: data/db/stock_planner.sqlite3, log_file: logs/stock_planner.log}
+data_sources:
+  quote_priority: [tencent, sina]
+  history_priority: [tencent, sina]
+  depth_priority: [sina]
+  request:
+    connect_timeout_seconds: 3.5
+    read_timeout_seconds: 6.0
+    total_timeout_seconds: 12.0
+    delay_seconds: 0.25
+    delay_jitter_seconds: 0.35
+    batch_size: 60
+    batch_pause_seconds: 0.6
+    max_retries_per_source: 3
+    backoff_base_seconds: 0.8
+    backoff_max_seconds: 12.0
+    backoff_jitter_seconds: 0.4
+    retry_on_http_status: [403, 408, 429, 500, 502, 503, 504]
+    circuit_breaker: {enabled: true, failure_threshold: 5, recovery_timeout_seconds: 120, half_open_max_calls: 1}
+    rotate_user_agents: true
+    user_agents: ['Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36', 'Mozilla/5.0 (Windows NT 10.0;
+        Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15
+        (KHTML, like Gecko) Version/17.4 Safari/605.1.15', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:127.0) Gecko/20100101 Firefox/127.0', 'Mozilla/5.0 (X11;
+        Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36']
+  cache:
+    enabled: true
+    ttl_seconds: {quote: 3, stock_list: 300, history_daily: 900, fund_flow: 120, sector: 300, dragon_tiger: 86400, stock_profile: 604800}
+    stale_if_error: true
+    stale_max_age_seconds: 86400
+  tencent: {enabled: true, quote_url: 'https://qt.gtimg.cn/q={symbols}', kline_url: 'https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get?param={symbol},{period},,,{count},{adjust}',
+    encoding: gbk, referer: 'https://gu.qq.com/', supports_batch: true, supports_history: true, supports_depth: false}
+  sina: {enabled: true, quote_url: 'https://hq.sinajs.cn/list={symbols}', kline_url: 'https://quotes.sina.cn/cn/api/json_v2.php/CN_MarketDataService.getKLineData?symbol={symbol}&scale={scale}&ma=no&datalen={count}',
+    market_list_url: 'https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodeData?page={page}&num=100&sort=symbol&asc=1&node=hs_a&symbol=&_s_r_a=page',
+    encoding: gb18030, referer: 'https://sina.com.cn', supports_batch: true, supports_history: true, supports_depth: false}
+  eastmoney:
+    enabled: false
+    quote_url: https://push2.eastmoney.com/api/qt/stock/get?secid={secid}&fltt=2&invt=2&fields={fields}
+    ulist_url: https://push2.eastmoney.com/api/qt/ulist.np/get?secids={secids}&fltt=2&invt=2&fields=f2,f3,f4,f5,f6,f7,f8,f9,f10,f12,f13,f14,f15,f16,f17,f18,f20,f21,f23,f100
+    kline_url: https://push2his.eastmoney.com/api/qt/stock/kline/get?secid={secid}&klt={klt}&fqt={fqt}&lmt={count}&end=20500101&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61
+    fund_flow_url: https://push2.eastmoney.com/api/qt/stock/fflow/kline/get?secid={secid}&klt=101&lmt={count}&fields1=f1,f2,f3,f7&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61,f62,f63,f64,f65
+    sector_list_url: https://push2.eastmoney.com/api/qt/clist/get?pn=1&pz={count}&po=1&np=1&fltt=2&invt=2&fid=f3&fs=m:90+t:2&fields=f2,f3,f12,f14,f62,f104,f105,f128,f136,f140,f184
+    sector_constituents_url: https://push2.eastmoney.com/api/qt/clist/get?pn={page}&pz={count}&po=1&np=1&fltt=2&invt=2&fid=f3&fs=b:{sector_code}&fields=f2,f3,f8,f12,f14
+    stock_sectors_url: https://push2.eastmoney.com/api/qt/slist/get?spt=3&fltt=2&invt=2&fields=f12,f13,f14,f3,f62&secid={secid}&pn=1&pz=20&po=1&np=1
+    dragon_tiger_url: https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_DAILYBILLBOARD_DETAILSNEW&columns=ALL&sortColumns=BILLBOARD_NET_AMT&sortTypes=-1&pageNumber=1&pageSize={count}&filter=(TRADE_DATE%3D%27{trade_date}%27)
+    stock_list_url: https://push2.eastmoney.com/api/qt/clist/get?pn={page}&pz={count}&po=1&np=1&fltt=2&invt=2&fid=f3&fs=m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23&fields=f2,f3,f8,f10,f12,f14,f20,f21,f62,f100
+    referer: https://quote.eastmoney.com/
+    encoding: utf-8
+    supports_batch: false
+    supports_history: true
+    supports_depth: true
+    fields: {code: f57, name: f58, price: f43, high: f44, low: f45, open: f46, volume_lots: f47, amount_yuan: f48, volume_ratio: f50, turnover_rate: f168, prev_close: f60,
+      total_market_cap: f116, float_market_cap: f117, pe_ttm: f162, pb: f167, change: f169, change_pct: f170, amplitude: f171}
+universe:
+  stock_list_priority: [sina, local_snapshot]
+  include_markets: [sh_main, sz_main, sz_sme]
+  exclude_st: true
+  exclude_suspended: true
+  exclude_new_listing_days: 60
+  exclude_bse: true
+  exclude_star_market: true
+  exclude_chinext: true
+  exclude_risky_names: [ST, '*ST', 退, 退市]
+  min_listing_price: 2.0
+  max_listing_price: 300.0
+  exclude_bj_prefixes: ['4', '8', '92']
+  exclude_star_prefixes: ['688', '689']
+  exclude_chinext_prefixes: ['300', '301']
+screener:
+  # 新一代默认策略：市场环境 -> 主线板块 -> 龙头相对强度 -> 趋势阶段 -> 量价行为 -> 风险收益
+  # 旧版量价突破保留为基线策略（回测策略A），可随时切回
+  active_strategy: mainline_leader_v2
+  baseline_strategy: volume_price_breakout
+  strategies:
+    volume_price_breakout:
+      enabled: true
+      description: 量价齐升 + 趋势突破：站稳20日均线、放量倍量、换手活跃、板块效应匹配
+      min_above_ma20_pct: 0.0
+      require_ma_alignment: true
+      require_price_above_ma60: false
+      min_days_above_ma20: 3
+      max_distance_from_ma20_pct: 15.0
+      require_price_up: true
+      min_change_pct: 1.0
+      max_change_pct: 9.5
+      volume_ratio_min: 1.5
+      volume_ratio_max: 5.0
+      require_volume_up: true
+      turnover_rate_min: 3.0
+      turnover_rate_max: 15.0
+      ma_periods: [5, 10, 20, 60]
+      sector_effect: {enabled: true, min_sector_change_pct: 0.5, max_sector_rank: 20, require_sector_fund_inflow: false, allow_missing_data: true}
+      min_amount_yuan: 100000000.0
+      min_float_market_cap: 2000000000.0
+      max_float_market_cap: 0.0
+      max_candidates: 20
+      sort_by: score
+      min_score: 60.0
+      weights: {trend: 0.3, volume_price: 0.3, turnover: 0.15, sector: 0.15, liquidity: 0.1}
+    # ===================== 新一代策略：主线龙头 · 主升浪 · 最佳买点（研发初始参数，待回测校准） =====================
+    mainline_leader_v2:
+      enabled: true
+      description: "市场环境→主线板块→龙头相对强度→趋势阶段→量价资金行为→风险收益；流动性/数据新鲜度/复权口径为硬门槛"
+      min_score: 60.0
+      max_candidates: 10
+      max_watchlist: 8                # 市场禁止做多时输出的“研究用观察名单”上限（仅跟踪，不生成计划）
+      watchlist_fallback_industries: 10  # 当日无主线行业时，观察名单取行业强度榜前 N 个行业
+      sort_by: score
+      # 六维评分（满分 100，内部按权重归一化）
+      weights: {market: 15, sector: 20, rs: 20, pattern: 20, volume_price: 15, risk_reward: 10}
+      # 流动性硬门槛（不达标直接剔除，不靠加分弥补）
+      hard_filters:
+        min_amount_yuan: 100000000.0
+        min_float_market_cap: 2000000000.0
+        max_float_market_cap: 0.0
+        turnover_rate_min: 1.5
+        turnover_rate_max: 20.0
+        max_change_pct: 9.8            # 接近涨停/涨停不追
+        exclude_upper_shadow_pct: 4.5  # 单日长上影（上影线/实体 > 该倍数且涨幅>3%）视为派发嫌疑剔除
+        require_fresh_quote: true      # 行情不新鲜（stale）禁止生成新买入信号
+        require_uniform_adjust: true   # 日K复权口径不一致（如新浪不复权兜底）时不允许生成可执行计划
+      # 1) 趋势方向与阶段识别
+      trend:
+        require_price_above_ma20: true
+        require_price_above_ma60: true
+        require_ma_alignment: true       # MA5>=MA10>=MA20
+        ma20_slope_min_pct: 0.05         # MA20 5日斜率（%/日）下限：持续向上
+        ma60_slope_min_pct: -0.02        # MA60 斜率下限：不再明显向下
+        ma20_slope_days: 5
+        ma60_slope_days: 10
+        max_distance_from_ma20_pct: 12.0 # 远离均线不追
+        max_ret20_pct: 45.0              # 近20日涨幅过大进入加速/衰竭观察
+        max_ret60_pct: 120.0
+        stage_weights: {early: 1.0, breakout: 1.0, acceleration: 0.45, pullback: 0.85, exhaustion: 0.0}
+        # 突破：横盘整理后放量突破压力位
+        breakout: {box_days: 20, box_max_range_pct: 18.0, breakout_buffer_pct: 0.2, volume_ratio_min: 1.8}
+        # 回踩：突破后缩量回落到支撑区企稳
+        pullback: {max_days_since_breakout: 8, support_tolerance_pct: 2.5, shrink_volume_max: 0.8}
+      # 2) 量价资金行为
+      volume_price:
+        volume_ratio_min: 1.2            # 今日量 / 前20日均量
+        volume_ratio_max: 6.0
+        breakout_volume_ratio_min: 1.8   # 突破日量能要求
+        pullback_volume_ratio_max: 0.85  # 回踩缩量
+        min_close_position: 0.55         # 收盘在当日振幅中的位置（0-1）
+        max_upper_shadow_ratio: 2.2      # 上影线/实体 上限
+        min_lower_shadow_ratio: 0.0
+        distribution_days_window: 5      # 近N日高位放量滞涨/长上影天数阈值
+        max_distribution_days: 1
+        divergence_window: 5             # 量价背离检测窗口
+      # 3) 板块主线（行业板块，腾讯行业榜 + 本地行业成分估算）
+      sector:
+        enabled: true
+        source: tencent_industry_rank   # 腾讯行业榜（31个行业，含5/20/60日涨幅、主力净流入、涨跌家数）
+        top_n: 8                         # 主线板块：综合强度排名前N
+        min_today_change_pct: 0.0
+        min_5d_change_pct: -1.0
+        min_20d_relative_strength_pct: 0.0  # 20日涨幅需不低于沪深300同期
+        min_up_ratio: 0.45               # 板块内上涨家数占比（广度）
+        min_leader_persistence_days: 2   # 领涨股/板块主力净流入持续为正的天数（近似）
+        require_data: true               # 板块数据缺失 -> 不入可执行名单（缺失≠弱势，但无法确认主线）
+      # 4) 个股相对强度（龙头识别）
+      relative_strength:
+        ret_periods: [5, 20, 60]
+        weight_20d: 0.5
+        weight_5d: 0.2
+        weight_60d: 0.3
+        vs_market_min_excess_pct: 0.0    # 相对沪深300超额下限
+        vs_sector_min_excess_pct: 0.0    # 相对所属行业超额下限
+        leader_rank_percentile_min: 0.80 # 行业内相对强度排名前 20%
+        max_industry_peers: 200          # 每个行业最多取的成分股数（用于估算排名/广度）
+      # 5) 市场环境与广度（指数趋势 + 全市场广度）
+      market:
+        enabled: true
+        benchmark_code: sh000001
+        peer_indices: [sz399001, sh000300, sz399006]
+        require_above_ma20: true
+        min_up_ratio: 0.35               # 全市场上涨家数占比下限
+        min_advance_decline_ratio: 0.7   # 涨跌比下限
+        min_above_ma20_ratio: 0.0        # 全市场站上MA20比例（需本地估算，暂以快照涨跌与指数替代）
+        limit_up_min: 15                 # 涨停家数下限（情绪）
+        limit_down_max: 60               # 跌停家数上限
+        max_limit_down_ratio: 0.01
+      # 6) 风险收益（结构止损 + ATR 波动止损）
+      risk:
+        atr_period: 14
+        atr_stop_k: 2.2                  # 止损 = min(关键支撑, 买入价 - k*ATR)
+        max_stop_loss_pct: 9.0           # 止损幅度上限（超过则不入可执行）
+        min_risk_reward: 2.0             # 以第一目标计算的风险收益比下限
+        target_gain_pct: 12.0            # 研究用第一目标涨幅（待回测）
+        min_expected_value_pct: 0.0      # 期望收益（按历史同形态胜率估算）下限；无样本时按 0.4 保守胜率
+        default_win_rate: 0.40
+        require_complete_data: true
+trade_planner:
+  total_capital: 100000.0
+  risk_limits: {max_single_position_pct: 25.0, max_total_position_pct: 80.0, max_holdings: 5, max_new_positions_per_day: 2, min_cash_reserve_pct: 20.0, max_sector_concentration_pct: 40.0}
+  entry:
+    trigger_type: breakout
+    breakout_buffer_pct: 0.3
+    pullback_support_ma: 10
+    pullback_buffer_pct: 0.5
+    chase_limit_pct: 3.0
+    batch_ratios: [0.3, 0.4, 0.3]
+    batch_price_premium_pct: [0.0, 1.5, 3.0]
+    min_stop_distance_pct: 2.0
+    batch_trigger_notes: [第一批：放量突破压力位/触发价时试仓 30%, 第二批：突破后回踩确认不破触发价或站稳 MA5 时加仓 40%, 第三批：趋势延续、创阶段新高且量价配合时加仓 30%]
+    lot_size: 100
+  stop_loss:
+    hard_stop_pct: -5.0
+    support_break_ma: 20
+    use_support_break: true
+    max_loss_per_trade_pct: 1.25
+    trailing_stop: {enabled: true, activate_after_gain_pct: 8.0, trail_distance_pct: 5.0, tighten_after_gain_pct: 15.0, tighten_distance_pct: 3.0}
+  take_profit:
+    mode: hybrid
+    min_risk_reward_ratio: 2.0
+    risk_reward_ratio_target: 2.5
+    batches:
+    - {gain_pct: 8.0, reduce_ratio: 0.3}
+    - {gain_pct: 15.0, reduce_ratio: 0.4}
+    - {gain_pct: 25.0, reduce_ratio: 0.3}
+    trailing_after_first_target: true
+  market_filter: {enabled: true, benchmark_code: sh000001, benchmark_name: 上证指数, ma_period: 20, below_ma_action: reduce, below_ma_max_total_position_pct: 30.0, below_ma_ma5_action: empty,
+    deep_below_ma_pct: -3.0, data_missing_action: block_new}
+tracker:
+  enabled: true
+  schedule:
+    enabled: true
+    timezone: Asia/Shanghai
+    run_at: '15:30'
+    run_days: [mon, tue, wed, thu, fri]
+    skip_non_trading_days: true
+  fetch_missing_days: true
+  monitor_candidates: true
+  monitor_positions: true
+  alerts: {buy_alert: true, buy_alert_buffer_pct: 0.0, stop_loss_alert: true, take_profit_alert: true, trailing_stop_alert: true, volume_confirm_alert: false}
+  simulation: {enabled: true, initial_capital: 100000.0, commission_rate: 0.00025, min_commission_yuan: 5.0, stamp_duty_rate: 0.0005, transfer_fee_rate: 1.0e-05,
+    slippage_bps: 5.0, fill_price: trigger_price}
+  review:
+    export_format: [csv, json, markdown]
+    export_dir: data/exports
+    write_daily_report: true
+    keep_days: 3650
+storage:
+  backend: sqlite
+  sqlite: {file: data/db/stock_planner.sqlite3, journal_mode: WAL, busy_timeout_ms: 5000}
+  csv: {dir: data/csv}
+  tables: [stock_quotes, stock_kline, screen_results, trade_plans, plan_events, paper_positions, paper_trades, equity_curve, data_source_health]
+notifier:
+  console: {enabled: true, color: true}
+  markdown: {enabled: true, output_dir: data/exports/reports, file_name_template: 'daily_report_{date}.md'}
+  json: {enabled: true, output_dir: data/exports/alerts, file_name_template: 'alerts_{date}.json'}
+  webhook: {enabled: false, url_env: STOCK_PLANNER_WEBHOOK_URL, timeout_seconds: 5.0, max_retries: 2}
+ui:
+  enabled: true
+  host: 127.0.0.1
+  port: 8765
+  open_browser: false
+  theme: dark
+  refresh_interval_seconds: 30
+  pages: [dashboard, candidates, plans, positions, reviews, settings]
+# =============================================================================
+# 十、历史回测（策略 A/B/C/D 对照）
+# =============================================================================
+backtest:
+  history_db: "data/backtest/history.sqlite3"
+  min_bars: 70                 # 个股最少日K数量（含均线预热）
+  max_hold_days: 20            # 时间止损：最长持有交易日
+  signal_every_n_days: 1       # 策略A信号采样间隔
+  folds: 3                     # 时间顺序滚动验证折数
+
+runtime:
+  dry_run: false
+  paper_trading_only: true
+  disclaimers: [本工具仅用于个人研究与模拟追踪，不构成任何投资建议。, 免费行情接口存在延迟、限流与字段变更风险，实盘决策前请以券商行情为准。, 股市有风险，入市需谨慎；任何策略都可能亏损，请严格执行止损纪律。]

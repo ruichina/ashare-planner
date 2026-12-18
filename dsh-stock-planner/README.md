@@ -1,0 +1,61 @@
+# dsh-stock-planner · 选股工作台
+
+DeepSeek Harness 插件：把本地 A 股选股与交易计划系统（`F:\选股` 的 Python 引擎）接进 DSH，左侧面板新增「选股工作台」，Agent 同时获得 7 个 `planner_*` 工具。
+
+## 界面
+
+点左侧面板列的「选股工作台」图标（`sidebar.panellist`，order 6）。纯黑主题（`#050608` 底、`#0f1216` 卡片）+ 单一青色强调色（`#22d3ee`），自绘标题栏、**顶部「大盘情绪与仓位风控状态栏」**、菜单、深色卡片；红涨绿跌只用于涨跌数字。九个视图是同一页面内的状态切换：
+
+**顶部状态栏**（所有视图共享）：大盘情绪（状态点 / 弱势空仓等 / 评分 / 交易日）｜建议总仓位（`≤ 0%` + 进度条 + 允许/禁止新开仓）｜限制原因｜接口连接状态（引擎 / 数据库 / 行情优先级 / 健康检查重试）。
+
+| 视图 | 内容 | 数据来源 |
+|---|---|---|
+| 仪表盘 | 顶部摘要（最新运行 / 模拟权益 / 我的持仓数）＋筛选（全部/可执行/观察）＋「开始选股」；**核心选股高密度表**：股票（代码/名称）｜核心入选理由（标签化）｜现价｜建议买入区间｜止损价｜第一目标｜盈亏比｜仓位｜状态；点击任意行**右侧滑出《单票交易计划卡片》**（关键指标磁贴、关键价位可视化轨道、六维评分条、分批建仓计划、分批止盈计划、风控纪律提醒、完整理由）＋**「一键复制交易计划」**；底部三块：大盘均线依据 / 市场广度与情绪 / 行业强度 Top4 | `/dashboard`（`plans` 含 `reason_tags`、`market_status`、`my_positions`） |
+| 交易计划 | 全部计划表（触发价/止损/三档目标/盈亏比/建议仓位/可执行/状态）；点选展开《单票交易计划表》 | `/dashboard` |
+| 今日选股 | 运行记录下拉切换；候选表（评分/评级/行业/趋势阶段/20日超额/止损幅度/盈亏比/量比/换手/成交额）；点选展开六维评分与入选理由；研究用观察名单同样可展开 | `/dashboard` + `/run` |
+| 持仓 | ① **我的持仓（真实台账）**：读 `~/.dsh/stock-tracker/ledger.json`（代码/名称/成本/股数/现价/市值/浮盈/盈亏率/建仓日期）；点任意一行在下方展开**操作建议卡片**（建仓/加仓/持有观察/减仓/清仓 + 建仓价、加仓档1/2、减仓压力位、清仓止损价、做T高抛/回补、风控纪律、依据、风险）；② **手动持仓（模拟）**：右上「＋ 手动添加持仓」弹窗——按代码/名称搜索本地全市场快照 → 选中后自动带出现价、MA5/10/20、ATR、20日高低并预填止损（成本×0.93）止盈（成本×1.08）→ 填股数/成本/备注 → 确认写入模拟持仓（同一代码自动合并加仓）；每行可「建议」或「删除」；③ 模拟账户 5 卡；④ 模拟持仓追踪池（点行看建议）；⑤ 追踪事件 / 模拟成交流水 / 权益曲线；右上「盘后追踪」 | `/dashboard`（`my_positions`、`manual_positions`）+ `/manual/add` + `/manual/remove` + `/search` + `/quote` + `/advice` + `/track` |
+| 复盘报告 | 分组列出 `data/exports` 下的选股计划 / 盘后追踪 / 告警 JSON / 回测报告；内置轻量 Markdown 渲染 | `/reports` + `/report` |
+| 回测验证 | 四策略指标总览（点击切换）、权益曲线、3 折时间顺序滚动验证、信号前向收益、评分分组前向收益、诚实结论与已知偏差 | `/dashboard`（`backtest_latest.json`） |
+| 行业强度 | 实时市场环境（联网 10–40 秒）：结论卡、指数趋势、31 个申万一级行业强度榜 | `/regime` |
+| 数据源 | 数据源与容错表、行情/日K优先级、当前策略、资金风控红线、运行环境；「连通性测试」实测腾讯/新浪各接口 | `/dashboard` + `/test` + `/job` |
+| 引擎源码 | 只读查看 `src/ashare_planner` 下 6 个核心文件（`screener/mainline_leader.py`、`v2_analysis.py`、`market_context.py`、`trade_planner/planner.py`、`tracker/simulator.py`、`backtest/metrics.py`） | `/source` |
+
+长任务（选股 1–3 分钟、盘后追踪、连通性测试）在 Host 侧以单飞后台任务运行，页面每 1.2 秒轮询 `/job`；**面板与 Agent 工具共用同一个任务登记表**，底部状态栏显示运行类型与已用时，完成/失败提示可手动关闭并在 8 秒后自动消失。首次加载/读取明细/读取源码/生成建议时显示骨架屏；接口超时给出明确文案与「重试」。
+
+## Agent 工具
+
+| 工具 | 作用 | 耗时 |
+|---|---|---|
+| `planner_dashboard` | 精简总览：最新运行、市场环境、账户、计划、观察池、报告列表、回测摘要 | 秒级，只读 |
+| `planner_run_detail` | 某次运行的候选/观察名单/计划/市场环境完整明细（`run_date` 可省略取最新） | 秒级，只读 |
+| `planner_regime` | 实时市场环境 + 行业强度榜 | 10–40 秒，联网 |
+| `planner_run_screen` | 真实执行今日选股并生成计划（`date`/`no_cache`/`no_sector`） | 1–3 分钟，联网，单飞 |
+| `planner_track` | 盘后追踪复盘，更新模拟账户并写报告 | 10–40 秒，联网，单飞 |
+| `planner_status` | 模拟账户统计、全部计划、成交流水、权益曲线 | 秒级，只读 |
+| `planner_report` | 读取已导出的报告文本（`reports`/`alerts`/`backtest`，禁止路径穿越）；省略 `name` 时只列出可用报告清单 | 秒级，只读 |
+
+所有数字由 Python 引擎（`python -m ashare_planner.bridge <action>`，见 `F:\选股\src\ashare_planner\bridge.py`）计算，Host 插件只做转发、状态汇总与展示；页面与工具共享同一份引擎输出。
+
+**桥接层新增动作（供面板使用，均为本地只读或模拟账户操作）**：`health`（DB/引擎/行情源健康）、`source`（白名单源码读取）、`search`（读本地全市场快照缓存搜索代码/名称，毫秒级）、`quote`（实时行情+日K指标 MA/ATR/20日高低）、`manual_add` / `manual_remove`（复用 `PaperTrader.add_manual_position` / `remove_manual_position`）、`advice`（规则化操作建议：建仓/加仓/持有观察/观察待回踩/减仓/清仓 + 做 T 方案 + 风控纪律 + 依据/风险）、`reports_list`。对应 Web 路由：`/health`、`/source`、`/search`、`/quote`、`/manual/add`、`/manual/remove`、`/advice`、`/reports`。
+
+## 配置
+
+`cordis.patch.yml` 中 `stock-planner` 行的 `config.root` 指向引擎根目录；留空时插件自动识别为「本插件目录的上一级」（即仓库根目录，本机为 `F:/选股`）。优先级：环境变量 `ASHARE_PLANNER_ROOT` > `config.root` > 插件父目录；`ASHARE_PLANNER_PYTHON` 可指定解释器，默认使用 `<repo>/.venv/Scripts/python.exe`（Linux/macOS 为 `<repo>/.venv/bin/python`）。
+
+## 数据与限制
+
+- 数据留在本机：`F:\选股\data\db\stock_planner.sqlite3`、`data\exports\reports|alerts|backtest`、`data\cache`；插件不复制、不上传。
+- 面板的「盘后追踪」会真实拉取最新行情并写入模拟账户与报告（与原桌面端同一逻辑）；「开始选股」会联网抓取全市场数据并覆盖当日选股运行与计划（已有活跃计划沿用）。
+- 仅用于个人研究与模拟追踪，不构成投资建议，不自动下单。
+- 原项目 SQLite 在 2026-12-19 曾损坏（`equity_curve` 页异常），已备份为 `data/db/backups/stock_planner.corrupt-20261219.sqlite3` 并重建；全部可读行保留，权益曲线从 `tracker_runs.report_json` 恢复。
+
+## 验证
+
+```powershell
+cd F:\选股\dsh-stock-planner
+node test/smoke.mjs           # 桥接层：解析、超时、单飞、路径穿越
+node test/host-smoke.mjs      # Host 注册：7 个工具 + Web 路由 + 跨站拒绝 + 卸载清理
+node test/job-regression.mjs  # 任务登记：Agent 工具任务在 /job 可见、单飞 BUSY、内部载荷不外泄、/reports 清单
+node test/tool-schema.mjs     # 7 个工具的 parameters 都是合法 JSON Schema
+node --check client.js
+```

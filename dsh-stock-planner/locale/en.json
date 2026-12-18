@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Stock planner",
+    "description": "Brings the local A-share stock-picking and trade-plan system into DSH. The Python engine (v2 mainline-leader and volume-price breakout strategies) screens candidates, builds per-stock trade plans, tracks paper positions and runs backtests. The left-panel Stock planner page has eight views: overview, today's screen, trade plans, paper positions, review reports, backtest, industry strength and data sources. Agent tools planner_dashboard, planner_run_detail, planner_regime, planner_run_screen, planner_track, planner_status and planner_report share the same engine output. All scores, price levels, sizing and statistics are computed by the Python engine and stay in the local SQLite database and data/exports. Research use only; not investment advice."
+  }
+}

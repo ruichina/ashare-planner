@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "选股工作台",
+    "description": "把本地 A 股选股与交易计划系统接进 DSH：基于原 Python 引擎（主线龙头 v2 / 量价突破）选股、生成《单票交易计划表》、模拟追踪与回测验证。左侧面板「选股工作台」提供 总览 / 今日选股 / 交易计划 / 模拟持仓 / 复盘报告 / 回测验证 / 行业强度 / 数据源 八个视图；Agent 工具 planner_dashboard、planner_run_detail、planner_regime、planner_run_screen、planner_track、planner_status、planner_report 与面板共用同一份引擎输出。所有评分、价位、仓位与统计都由 Python 引擎计算，数据留在本机 SQLite 与 data/exports。仅用于研究，不构成投资建议。"
+  }
+}

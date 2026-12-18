@@ -1,0 +1,44 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+build/
+dist/
+.tmp/
+
+# Local runtime data (never commit plans, caches or logs)
+data/*
+!data/.gitkeep
+logs/*
+!logs/.gitkeep
+
+# Local secrets / environment overrides
+.env
+.env.*
+!.env.example
+config.local.yaml
+
+# Local tooling / session artifacts (never commit)
+.memsearch/
+pytest-of-*/
+pytest-*/
+sp_audit*/
+.tmp*/
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+ledger.json
+*.log
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,9 @@
+# One Host row named exactly like the package. The Host half registers the
+# planner tools and the authenticated Web routes that client.js reads from.
+# `root` may be set here or via ASHARE_PLANNER_ROOT; when omitted the plugin
+# auto-detects the repo root as the parent directory of this package.
+- insert:
+    - id: stock-planner
+      name: dsh-stock-planner
+      config:
+        root: ''
