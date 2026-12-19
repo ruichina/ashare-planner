@@ -283,7 +283,10 @@ RISK_ON = {"state": "risk_on", "max_total_position_pct": 80.0, "allow_new_positi
 def _plan_candidate(stage="breakout", **metrics_over):
     m = {"close": 11.6, "price": 11.6, "stage": stage, "stage_label": {"breakout": "主升浪突破", "pullback": "突破回踩", "early": "上涨初期"}.get(stage, stage),
          "entry_trigger": 11.6, "support_price": 10.9, "stop_price": 10.9, "stop_pct": 6.03, "atr": 0.35, "atr_pct": 3.02, "atr_stop": 10.83,
-         "target_gain_pct": 12.0, "risk_reward": 2.0, "expected_value_pct": 1.0, "ma5": 11.2, "ma10": 10.8, "ma20": 10.4, "high_20": 11.6, "high_5": 11.5,
+         "target_gain_pct": 10.34, "risk_reward": 1.71, "expected_value_pct": 1.0, "ma5": 11.2, "ma10": 10.8, "ma20": 10.4, "high_20": 11.6, "high_5": 11.5,
+         # 真实技术阻力位（v2_analysis.real_resistance_levels 的输出）：第一目标 12.80（前高），第二目标 13.60（60 日高）
+         "target_price": 12.8, "target_basis": "20日箱体前高 12.80", "support_ma": 10.8, "distance_ma20_pct": 5.0,
+         "resistances": [{"label": "20日箱体前高", "price": 12.8}, {"label": "60日波段高点", "price": 13.6}],
          "breakout": {"breakout_level": 11.4}, "pullback": {"support": 11.2, "shrink_volume_ratio": 0.6, "days_ago": 3, "post_high": 11.9},
          "sw_industry": "电子", "warnings": [], "market_blocked": False}
     m.update(metrics_over)
@@ -304,13 +307,28 @@ def test_planner_v2_breakout_dynamic_risk(cfg):
     assert p["risk_based_position_pct"] == pytest.approx(20.71, abs=0.05)
     assert p["allocated_position_pct"] == pytest.approx(min(25.0, 20.71, 16.0), abs=0.05)  # 受 80%/5=16% 均分约束
     assert p["max_loss_pct_of_capital"] <= 1.25 + 0.01
-    # 第一目标盈亏比 >= 2
-    assert p["risk_reward_ratio"] >= 2.0
-    assert all(t["risk_reward_ratio"] >= 2.0 - 1e-9 for t in p["take_profit_targets"])
+    # 第一目标 = 真实阻力位 12.80；rr = (12.80 − 11.60) / (11.60 − 10.90) = 1.71，不再倒推凑数
+    assert p["real_target_price"] == 12.8 and p["real_first_rr"] == pytest.approx(1.71, abs=0.02)
+    assert p["take_profit_targets"][0]["price"] == 12.8 and p["take_profit_targets"][0]["source"] == "resistance"
+    assert p["take_profit_targets"][1]["price"] == 13.6  # 下一档真实阻力（60 日高）
+    assert p["risk_reward_ratio"] == pytest.approx(min(t["risk_reward_ratio"] for t in p["take_profit_targets"]), abs=0.01)
+    assert p["risk_reward_ratio"] == pytest.approx(p["take_profit_targets"][0]["risk_reward_ratio"], abs=0.01)
     # 组合风险预算：5 只 × 单笔最大亏损% 超过 3% 时给出提示
     assert p["portfolio_max_loss_pct"] == 3.0 and p["portfolio_worst_case_pct"] == pytest.approx(p["max_loss_pct_of_capital"] * 5, abs=0.02)
     md = planner.render_markdown(p)
     assert "主线龙头 v2" in md and "组合总风险预算" in md and "01 突破买入" in md
+
+
+def test_planner_v2_real_rr_below_floor_is_downgraded_not_fabricated(cfg):
+    planner = TradePlanner(cfg)
+    # 真实阻力 12.80、止损 10.90 → rr 1.71 可用；把阻力压到 12.30 → rr 1.0 < 1.5 → 降级为观察、仓位归零、绝不上调目标价
+    p = planner.build_plan(_plan_candidate("breakout", target_price=12.3, target_basis="20日箱体前高 12.30",
+                                           resistances=[{"label": "20日箱体前高", "price": 12.3}]), RISK_ON)
+    assert p["actionable"] is False and p["allocated_position_pct"] == 0.0
+    assert p["take_profit_targets"][0]["price"] == 12.3  # 目标价保持真实阻力，未被改成 trigger + risk×2
+    assert p["take_profit_targets"][0]["risk_reward_ratio"] == pytest.approx(1.0, abs=0.02)
+    assert p["real_first_rr"] < 1.5 and any("真实盈亏比" in n and "降级为观察" in n for n in p["notes"])
+    assert p["total_shares"] == 0
 
 
 def test_planner_v2_pullback_and_early_batches(cfg):
@@ -319,9 +337,27 @@ def test_planner_v2_pullback_and_early_batches(cfg):
     labels = [b["label"] for b in p["entry_batches"]]
     assert len(p["entry_batches"]) == 2 and "回踩买入" in labels[0] and "二次突破" in labels[1]
     assert [b["ratio"] for b in p["entry_batches"]] == [0.4, 0.6]
+    # 非强主线突破形态（early）：不再追高，改为回踩关键均线/支撑低吸，买入区间不高于现价
     p2 = planner.build_plan(_plan_candidate("early", breakout=None), RISK_ON)
-    assert len(p2["entry_batches"]) == 3 and [b["ratio"] for b in p2["entry_batches"]] == [0.3, 0.4, 0.3]
-    assert p2["entry_batches"][0]["price"] >= 11.6
+    assert p2["entry_mode"] == "dip" and "低吸" in p2["entry_mode_label"]
+    assert len(p2["entry_batches"]) == 3 and [b["ratio"] for b in p2["entry_batches"]] == [0.4, 0.35, 0.25]
+    assert p2["entry_batches"][0]["price"] <= 11.6 and p2["entry_range_low"] <= p2["entry_trigger_price"] <= p2["entry_range_high"] <= 11.6 + 1e-6
+    assert p2["entry_range_low"] == pytest.approx(11.12, abs=0.02)  # max(MA10 10.8, support_ma) 一带：被止损上方 2% (10.9×1.02) 托底
+
+
+def test_planner_v2_weak_market_forces_dip_and_blocks_chase(cfg):
+    planner = TradePlanner(cfg)
+    weak = dict(RISK_ON, state="reduce", max_total_position_pct=30.0, allow_new_positions=True, label="risk_on · 市场广度不足")
+    p = planner.build_plan(_plan_candidate("breakout"), weak)
+    assert p["entry_mode"] == "dip" and p["entry_range_high"] <= p["current_price"] + 1e-6
+    assert any("偏弱" in n and "回踩低吸" in n for n in p["notes"])
+    # 偏离 MA20 过大（≥8%）时即使是突破形态也不追高
+    far = planner.build_plan(_plan_candidate("breakout", distance_ma20_pct=12.0), RISK_ON)
+    assert far["entry_mode"] == "dip" and far["entry_range_high"] <= far["current_price"] + 1e-6
+    # 强主线突破：追高上限收紧到 1.5%
+    strong = planner.build_plan(_plan_candidate("breakout"), RISK_ON)
+    assert strong["entry_mode"] == "breakout" and strong["chase_limit_pct"] == 1.5
+    assert strong["entry_range_high"] == pytest.approx(round(11.6 * 1.015, 2), abs=0.02)
 
 
 def test_planner_v2_stop_and_position_follow_volatility(cfg):
@@ -332,9 +368,10 @@ def test_planner_v2_stop_and_position_follow_volatility(cfg):
     lo = planner.build_plan(_plan_candidate("breakout", stop_price=11.252, stop_pct=3.0, atr=0.17, atr_pct=1.5), RISK_ON)
     assert hi["risk_based_position_pct"] == pytest.approx(13.94, abs=0.05)
     assert lo["risk_based_position_pct"] == pytest.approx(41.43, abs=0.05)
-    assert hi["allocated_position_pct"] == pytest.approx(13.94, abs=0.05)
-    assert lo["allocated_position_pct"] == pytest.approx(16.0, abs=0.01)
-    assert hi["allocated_position_pct"] < lo["allocated_position_pct"]  # 波动越大仓位越小
+    assert hi["actionable"] is False and hi["allocated_position_pct"] == 0.0  # 真实 rr=(12.8-11.6)/1.044=1.15 < 1.5 → 降级
+    assert lo["actionable"] is True and lo["allocated_position_pct"] == pytest.approx(16.0, abs=0.01)
+    # 风险预算反推仓位仍随波动下降（对比 risk_based_position_pct）
+    assert hi["risk_based_position_pct"] < lo["risk_based_position_pct"]
 
 
 def test_planner_v2_market_block_and_portfolio_risk_budget(cfg):

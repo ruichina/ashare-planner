@@ -14,6 +14,7 @@ DeepSeek Harness 插件：把本地 A 股选股与交易计划系统（`F:\选�
 | 交易计划 | 全部计划表（触发价/止损/三档目标/盈亏比/建议仓位/可执行/状态）；点选展开《单票交易计划表》 | `/dashboard` |
 | 今日选股 | 运行记录下拉切换；候选表（评分/评级/行业/趋势阶段/20日超额/止损幅度/盈亏比/量比/换手/成交额）；点选展开六维评分与入选理由；研究用观察名单同样可展开 | `/dashboard` + `/run` |
 | 持仓 | **真实持仓台账**（与模拟账户完全分开，存于 `data/portfolio/real_portfolio.json`；首次打开时从原 `ledger.json` 只读导入已有持仓）：① 顶部四张真实账户卡——可用现金（「✎ 设置现金」手动设置）、持仓市值、浮动盈亏、总资产（现金+市值，按实时现价重算）；② **真实持仓表**：代码/名称/成本价/股数/现价/涨跌幅/市值/浮动盈亏/盈亏率/仓位占比/止损止盈/现价时间/操作；「↻ 刷新行情」联网拉取腾讯/新浪实时价并重算浮盈；「＋ 添加真实持仓」弹窗——搜索代码/名称（或直接输入 6 位代码），自动带出现价、MA5/10/20、ATR、20日高低，按现价一键填入成本/止损/止盈，同代码再次添加按加权平均成本合并加仓；「⇩ 从追踪池加入」从模拟持仓追踪池/交易计划中选一只带入弹窗；每行可「建议」「编辑」「删除」（仅删记录，不动现金）；点任意行在下方展开**操作建议卡片**；③ **追踪池（只读）**：模拟追踪计划列表，每行可「＋ 加入持仓」，右上「盘后追踪」；④ 追踪池事件（仅模拟追踪参考）。模拟账户的权益/成交/曲线不再出现在持仓页 | `/dashboard`（`real_portfolio`、`my_positions`、`positions`）+ `/real/add` + `/real/update` + `/real/remove` + `/real/cash` + `/real/refresh` + `/search` + `/quote` + `/advice` + `/track` |
+| 持仓分析 | 紧跟「持仓」之后的新标签页，**只分析真实持仓台账里的股票**（不分析追踪池/候选股）：顶部模式切换「自动 / 盘中实时 / 收盘综合」+ 自动刷新 30s + 重新分析；组合总览 4 卡（持仓市值/浮动盈亏/仓位占比/平均综合评分）；市场环境条；组合风险提示（总仓位、单票集中度、未设止损、非当日实时提示）；「今日操作清单」按动作优先级排序；逐股分析卡片：操作意见徽章+一句话结论+触发条件、价格轨道（止损/成本/现价/三档止盈）、行情快照（今开/最高/最低/昨收/振幅/量比/换手/成交额/行情时间）、均线/ATR、趋势阶段、做T参考、建议止损与三档止盈、可折叠的五维评分条（趋势30/动能20/相对强度15/风险收益20/持仓盈亏15）与依据/风险、采纳止损/止盈/全部采纳到台账。盘中口径看当日涨跌/量比/换手/日内位置/相对上证；收盘口径看均线结构/趋势阶段/量价/20 日强度；非当日行情自动标注「非当日实时·收盘口径」 | `/analysis`（`mode: auto/intraday/close`） |
 | 复盘报告 | 分组列出 `data/exports` 下的选股计划 / 盘后追踪 / 告警 JSON / 回测报告；内置轻量 Markdown 渲染 | `/reports` + `/report` |
 | 回测验证 | 四策略指标总览（点击切换）、权益曲线、3 折时间顺序滚动验证、信号前向收益、评分分组前向收益、诚实结论与已知偏差 | `/dashboard`（`backtest_latest.json`） |
 | 行业强度 | 实时市场环境（联网 10–40 秒）：结论卡、指数趋势、31 个申万一级行业强度榜 | `/regime` |
@@ -39,10 +40,22 @@ DeepSeek Harness 插件：把本地 A 股选股与交易计划系统（`F:\选�
 | `real_portfolio_remove` | 从真实持仓删除一只（仅删记录） | 秒级 |
 | `real_portfolio_set_cash` | 手动设置真实账户可用现金 | 秒级 |
 | `real_portfolio_refresh` | 联网刷新真实持仓现价并重算市值/浮盈/总资产 | 1–10 秒 |
+| `position_smart_levels` | 为真实持仓智能推荐止损价与三档止盈价（规则引擎：趋势阶段+浮盈档位+MA5/MA10/成本移动止损+前高/ATR 压力位+分批比例） | 1–10 秒 |
+| `position_analysis` | 持仓分析（仅真实持仓）：`mode` auto/intraday/close，返回五维评分、操作意见与触发条件、关键价位、组合总览/操作清单/风险提示 | 1–10 秒 |
 
 所有数字由 Python 引擎（`python -m ashare_planner.bridge <action>`，见 `F:\选股\src\ashare_planner\bridge.py`）计算，Host 插件只做转发、状态汇总与展示；页面与工具共享同一份引擎输出。
 
 **桥接层新增动作（供面板使用，均为本地只读或模拟账户操作）**：`health`（DB/引擎/行情源健康）、`source`（白名单源码读取）、`search`（读本地全市场快照缓存搜索代码/名称，毫秒级）、`quote`（实时行情+日K指标 MA/ATR/20日高低）、`manual_add` / `manual_remove`（复用 `PaperTrader.add_manual_position` / `remove_manual_position`）、`advice`（规则化操作建议：建仓/加仓/持有观察/观察待回踩/减仓/清仓 + 做 T 方案 + 风控纪律 + 依据/风险）、`reports_list`。对应 Web 路由：`/health`、`/source`、`/search`、`/quote`、`/manual/add`、`/manual/remove`、`/advice`、`/reports`。
+
+## V2.0 改造（计划隔离 / 真实盈亏比 / 低吸区间 / 双栏风控锁定）
+
+- **跨日计划隔离**：`Storage.expire_plans_before(latest_run_date)` 把非最新交易日生成、仍未触发的 `watching` 旧计划标为 `expired`（`holding` 保留、`closed` 不动、幂等）；`action_dashboard` 只返回 `run_date == latest_run_date` 的今日计划（另返回 `held_plans / latest_run_date / risk_locked / expired_plans`），历史旧计划不再混入「核心选股列表」。
+- **单日新开仓名额**：`TradePlanner.build_plans` 的 `new_today` 会计入 `existing_plans` 中当日（`trade_date/run_date == 今日`）已占用的活跃计划，修复此前每次运行都从 0 计数导致放行 3 只 16% 标的的 Bug；降级分支统一 `_zero_batches`。
+- **实时风控熔断**：`allow_new_positions=False` 或 `max_total_position_pct ≤ 0` 时，`build_plans` 与 `build_plan` 强制新计划 `actionable=False / allocated_position_pct=0 / total_shares=0`；`action_dashboard` 在展示层同样打 `risk_locked=True` 并清零仓位。
+- **真实阻力位与真实盈亏比**：`v2_analysis.real_resistance_levels()` 取现价上方的真实技术位（20日箱体前高 / 昨日20日高点 / 60日波段高点 / 布林上轨，仅在无结构阻力时退回整数关口）；`analyze_stock` 以最近阻力为 `target_price` 并计算 `risk_reward = (target_price − close) / (close − stop_price)`，删除固定 `12% ÷ 止损幅度` 的旧算法。`_build_plan_v2` 删除「rr < min_rr 则 `trigger + risk×min_rr`」的倒推凑数：第一目标 = 真实阻力，第二目标 = 下一档真实阻力或 +1×ATR，第三目标 = 趋势延伸参考；真实第一目标 rr `< take_profit.min_real_risk_reward (1.5)` 直接降级为观察（`actionable=False`、仓位 0、备注说明），不再上调目标价。
+- **买入区间重构**：仅当 `stage == breakout`、大盘非弱势/非降仓/非空仓、`distance_ma20_pct < entry.max_distance_ma20_pct (8%)` 时才走 `breakout` 追高，且 `chase_limit_pct` 收紧为 `entry.breakout_chase_limit_pct (1.5%)`；其余（弱势大盘、偏离过大、非突破形态）走 `dip` 回踩低吸：主买入区间 `[max(MA10, MA20, 止损×1.02), 现价]`，三批 40/35/25 全部 ≤ 现价，区间上沿不高于现价。
+- **前端**：`StockTable` 改为 `tableLayout: 'fixed'` + `<colgroup>` 百分比列宽（理由列约 20% 并允许换行/悬浮完整理由），股票列下补行业/涨跌幅/换手；`DashboardView` 默认自动选中第一只常驻双栏（列表 58% + 计划卡 42%）；`planState(plan, posByCode, marketStatus)` 接收顶部 `marketStatus`，`riskLocked` 时状态强制为灰色「风控锁定 / 禁止开仓」、仓位显示 0.0%，卡片同步显示锁定提示。
+- **验证**：`tests/test_v2_refactor.py` 覆盖真实阻力、真实 rr 降级、单日名额计数、实时熔断、低吸/突破切换、跨日过期；`tests/test_v2_strategy.py` 已按新语义更新。
 
 ## 配置
 

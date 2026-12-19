@@ -98,7 +98,15 @@ def _load_json(text: Any, default: Any) -> Any:
         return default
 
 
-def _plan_row(row: dict[str, Any]) -> dict[str, Any]:
+def _expire_stale_plans(service, latest_run_date: str | None) -> int:
+    """V2.0 跨日计划隔离：把「非最新交易日生成、仍未触发买入」的旧计划标记为 expired。
+
+    具体规则见 storage.db.expire_plans_before；holding 的已有持仓计划保留（在持仓区展示），closed 不动。
+    """
+    return service.storage.expire_plans_before(latest_run_date)
+
+
+def _plan_row(row: dict[str, Any], today: str | None = None) -> dict[str, Any]:
     plan = _load_json(row.get("plan_json"), {})
     metrics = plan.get("metrics") or {}
     targets = []
@@ -106,6 +114,7 @@ def _plan_row(row: dict[str, Any]) -> dict[str, Any]:
         targets.append({
             "batch": t.get("batch"), "gain_pct": t.get("gain_pct"), "price": t.get("price"),
             "reduce_ratio": t.get("reduce_ratio"), "risk_reward_ratio": t.get("risk_reward_ratio"),
+            "basis": t.get("basis"), "source": t.get("source"),
         })
     batches = []
     for b in plan.get("entry_batches") or []:
@@ -123,11 +132,19 @@ def _plan_row(row: dict[str, Any]) -> dict[str, Any]:
         "created_at": plan.get("created_at") or row.get("created_at"),
         "status": row.get("status"),
         "actionable": bool(plan.get("actionable")),
+        "stale": bool(today and str(row.get("run_date") or "") and str(row.get("run_date")) != str(today)),
         "score": plan.get("score"),
         "rating": plan.get("rating"),
-        "sector": plan.get("sector"),
+        "sector": plan.get("sector") or metrics.get("sw_industry") or "",
         "current_price": plan.get("current_price"),
         "trigger_type": plan.get("trigger_type"),
+        "entry_mode": plan.get("entry_mode") or plan.get("trigger_type"),
+        "entry_mode_label": plan.get("entry_mode_label") or ("突破追高" if plan.get("trigger_type") == "breakout" else "回踩低吸"),
+        "chase_limit_pct": plan.get("chase_limit_pct"),
+        "real_target_price": plan.get("real_target_price"),
+        "real_target_basis": plan.get("real_target_basis"),
+        "real_first_rr": plan.get("real_first_rr", plan.get("risk_reward_ratio")),
+        "min_real_risk_reward": plan.get("min_real_risk_reward"),
         "resistance": plan.get("resistance"),
         "entry_trigger_price": plan.get("entry_trigger_price"),
         "entry_range_low": plan.get("entry_range_low"),
@@ -261,29 +278,6 @@ def _market_status(service, latest: dict[str, Any] | None, cfg: dict[str, Any]) 
         "strategy": stats.get("strategy") or (latest or {}).get("strategy"),
         "latest_run_date": (latest or {}).get("run_date"),
     }
-
-
-def _ledger_positions() -> list[dict[str, Any]]:
-    """读取 dsh-stock-tracker 的真实台账（~/.dsh/stock-tracker/ledger.json）；不存在返回空列表。"""
-    path = os.environ.get("DSH_STOCK_TRACKER_LEDGER") or str(Path.home() / ".dsh" / "stock-tracker" / "ledger.json")
-    try:
-        raw = json.loads(Path(path).read_text(encoding="utf-8"))
-    except Exception:  # noqa: BLE001
-        return []
-    out: list[dict[str, Any]] = []
-    for p in raw.get("positions") or []:
-        price = float(p.get("price") or 0.0)
-        last = float(p.get("last_price") or price or 0.0)
-        qty = int(p.get("quantity") or 0)
-        cost = price * qty
-        mv = last * qty
-        out.append({
-            "code": str(p.get("code") or "").zfill(6), "name": p.get("name") or "", "price": round(price, 4), "quantity": qty,
-            "last_price": round(last, 4), "cost": round(cost, 2), "market_value": round(mv, 2),
-            "pnl": round(mv - cost, 2), "pnl_pct": round((mv / cost - 1.0) * 100.0, 2) if cost > 0 else 0.0,
-            "opened_at": p.get("opened_at"), "updated_at": p.get("updated_at"), "source": "stock_tracker",
-        })
-    return out
 
 
 def _real_portfolio_path() -> Path:
@@ -729,8 +723,24 @@ def action_dashboard(payload: dict[str, Any]) -> dict[str, Any]:
             r["stats"] = _load_json(r.pop("stats_json"), {})
             r["regime"] = _load_json(r.pop("regime_json"), {})
         latest = runs[0] if runs else None
+        latest_run_date = (latest or {}).get("run_date")
         status = service.show_status()
-        plans = [_plan_row(dict(r)) for r in conn.execute("SELECT plan_id, run_date, status, actionable, allocated_pct, created_at, plan_json FROM trade_plans ORDER BY run_date DESC, allocated_pct DESC, code").fetchall()]
+        # V2.0 跨日计划隔离：先按「过期未触发 → expired」把旧计划落库（holding 保留，历史持仓在持仓区展示）
+        try:
+            _expire_stale_plans(service, latest_run_date)
+        except Exception:  # noqa: BLE001
+            pass
+        # 仪表盘只展示「最新交易日」生成的选股计划；历史未触发的旧计划已标记 expired，不再混入今日选股
+        if latest_run_date:
+            _all_plan_rows = [dict(r) for r in conn.execute("SELECT plan_id, run_date, status, actionable, allocated_pct, created_at, plan_json FROM trade_plans WHERE run_date=? ORDER BY allocated_pct DESC, code", (latest_run_date,)).fetchall()]
+        else:
+            _all_plan_rows = []
+        plans = [_plan_row(r, today=latest_run_date) for r in _all_plan_rows]
+        plans.sort(key=lambda p: (0 if p.get("actionable") else 1, -(p.get("allocated_position_pct") or 0.0), -(p.get("score") or 0.0), p.get("code") or ""))
+        # 今日无计划但历史仍有持仓中（holding）计划：单独给出持仓计划供持仓区展示（不进入今日选股列表）
+        held_rows = [dict(r) for r in conn.execute("SELECT plan_id, run_date, status, actionable, allocated_pct, created_at, plan_json FROM trade_plans WHERE status='holding' AND (? IS NULL OR run_date<>?) ORDER BY run_date DESC, code", (latest_run_date, latest_run_date)).fetchall()]
+        held_plans = [_plan_row(r, today=latest_run_date) for r in held_rows]
+        expired_count = int(conn.execute("SELECT count(*) FROM trade_plans WHERE status='expired'").fetchone()[0])
         positions = []
         for r in conn.execute("SELECT plan_id, code, name, status, state_json, updated_at FROM paper_positions ORDER BY plan_id").fetchall():
             r = dict(r)
@@ -780,6 +790,19 @@ def action_dashboard(payload: dict[str, Any]) -> dict[str, Any]:
         market_status = _market_status(service, latest, cfg)
         for p in plans:
             p["reason_tags"] = _reason_tags(p.get("reasons") or [], p.get("metrics") or {})
+        for p in held_plans:
+            p["reason_tags"] = _reason_tags(p.get("reasons") or [], p.get("metrics") or {})
+        # V2.0 实时风控联动：当日市场禁止新开仓 / 建议总仓位 ≤ 0 时，所有「今日新计划」在展示层强制风控锁定
+        market_status = _market_status(service, latest, cfg)
+        risk_locked = (not bool(market_status.get("allow_new_positions", False))) or float(market_status.get("max_total_position_pct") or 0.0) <= 0.0
+        if risk_locked:
+            for p in plans:
+                if p.get("status") in ("watching", "active") or (p.get("status") not in ("holding", "closed")):
+                    p["actionable"] = False
+                    p["allocated_position_pct"] = 0.0
+                    p["risk_locked"] = True
+        for p in plans + held_plans:
+            p["risk_locked"] = bool(p.get("risk_locked") or (risk_locked and p.get("status") not in ("holding", "closed")))
         if (payload or {}).get("compact"):
             # 给 Agent 工具用的精简版：去掉大体积曲线与明细，只保留摘要。
             compact_backtest = None
@@ -805,6 +828,9 @@ def action_dashboard(payload: dict[str, Any]) -> dict[str, Any]:
                 "runs": [{k: r.get(k) for k in ("run_date", "created_at", "strategy", "candidate_count", "actionable_count")} for r in runs],
                 "account": status["stats"],
                 "market_status": market_status,
+                "latest_run_date": latest_run_date,
+                "risk_locked": bool(risk_locked),
+                "expired_plans": expired_count,
                 "my_positions": [{k: p.get(k) for k in ("code", "name", "price", "quantity", "last_price", "pnl", "pnl_pct")} for p in my_positions],
                 "real_portfolio": real_portfolio,
                 "manual_positions": manual_positions,
@@ -827,6 +853,10 @@ def action_dashboard(payload: dict[str, Any]) -> dict[str, Any]:
         return {
             "runs": runs,
             "latest_run": latest,
+            "latest_run_date": latest_run_date,
+            "risk_locked": bool(risk_locked),
+            "expired_plans": expired_count,
+            "held_plans": held_plans,
             "account": status["stats"],
             "plans": plans,
             "positions": positions,

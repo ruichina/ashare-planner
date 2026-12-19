@@ -201,6 +201,9 @@ trade_planner:
     pullback_support_ma: 10
     pullback_buffer_pct: 0.5
     chase_limit_pct: 3.0
+    # V2.0：仅强主线突破允许追高，且追高上限收紧至 1.5%；偏离 MA20 ≥ max_distance_ma20_pct 一律等回踩低吸
+    breakout_chase_limit_pct: 1.5
+    max_distance_ma20_pct: 8.0
     batch_ratios: [0.3, 0.4, 0.3]
     batch_price_premium_pct: [0.0, 1.5, 3.0]
     min_stop_distance_pct: 2.0
@@ -216,6 +219,8 @@ trade_planner:
     mode: hybrid
     min_risk_reward_ratio: 2.0
     risk_reward_ratio_target: 2.5
+    # V2.0：真实技术阻力位测算第一目标，真实盈亏比低于该值直接降级为观察（绝不倒推凑数）
+    min_real_risk_reward: 1.5
     batches:
     - {gain_pct: 8.0, reduce_ratio: 0.3}
     - {gain_pct: 15.0, reduce_ratio: 0.4}

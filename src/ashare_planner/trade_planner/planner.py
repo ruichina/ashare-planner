@@ -289,50 +289,80 @@ class TradePlanner:
         risk_per_share = trigger - stop_price
         if risk_per_share <= 0:
             risk_per_share = trigger * 0.05
-        # 2) 三状态买点：突破买入 / 回踩买入 / 二次突破买入
-        #    每一批带 requires 条件：tracker 只有满足条件才会成交，杜绝“首日一次满仓”。
-        #    breakout=首批触发；pullback=已有底仓且回踩至该价位附近后重新站上；second_breakout=已有底仓且收盘创持仓以来新高。
+        # 2) 买点模式：区分「大盘环境 + 个股形态」——只有强主线突破才追高，弱势/偏离过大/普通形态一律等回踩低吸
         pb = metrics.get("pullback") or {}
         bo = metrics.get("breakout") or {}
         chase_pct = float(entry_cfg.get("chase_limit_pct", 3.0))
         high_20 = float(metrics.get("high_20") or trigger)
+        ma5 = float(metrics.get("ma5") or trigger)
+        ma10 = float(metrics.get("ma10") or trigger)
+        ma20 = float(metrics.get("ma20") or trigger)
+        support_ma = float(metrics.get("support_ma") or max(v for v in (ma10, ma5, ma20) if v and v <= close * 1.005)) if any(v and v <= close * 1.005 for v in (ma10, ma5, ma20)) else ma10
+        dist_ma20 = float(metrics.get("distance_ma20_pct") or 0.0)
+        regime_state = str(regime.get("state") or "").lower()
+        regime_label = str(regime.get("label") or "")
+        market_weak = (not bool(regime.get("allow_new_positions", True))) or regime_state in ("empty", "reduce") or ("弱" in regime_label) or float(regime.get("max_total_position_pct") or 80.0) <= 30.0
+        far_from_ma = dist_ma20 >= float(entry_cfg.get("max_distance_ma20_pct", 8.0))
+        strong_mainline_breakout = (stage == "breakout") and (not market_weak) and (not far_from_ma) and bool(regime.get("allow_new_positions", True))
+        if strong_mainline_breakout:
+            mode, mode_label = "breakout", "强主线突破·追高"
+            chase_pct = min(chase_pct, float(entry_cfg.get("breakout_chase_limit_pct", 1.5)))
+        else:
+            mode = "pullback" if (stage == "pullback" and not market_weak and not far_from_ma) else "dip"
+            mode_label = "回踩低吸" if mode == "pullback" else "回踩关键均线/支撑低吸"
+            if market_weak:
+                notes.append(f"大盘环境偏弱（{regime.get('label', regime_state)}）：禁用突破追高，主买入区间改为回踩低吸。")
+            elif far_from_ma:
+                notes.append(f"现价偏离 MA20 {dist_ma20:.1f}%（≥ {float(entry_cfg.get('max_distance_ma20_pct', 8.0)):g}%）：不追高，等回踩低吸。")
+            elif stage != "breakout":
+                notes.append(f"当前形态为 {stage_label}：非强主线突破，主买入区间按回踩低吸执行。")
         batches: list[dict[str, Any]] = []
-        if stage == "breakout":
+        low_zone_low: float | None = None
+        low_zone_high: float | None = None
+        if mode == "breakout":
             bo_level = float(bo.get("breakout_level") or metrics.get("high_20") or trigger)
             batch_defs = [
                 {"label": "01 突破买入（试仓）", "price": round(trigger, 2), "ratio": 0.30, "requires": "breakout",
-                 "trigger_note": f"放量站上 {bo_level:.2f} 且收盘确认后买入 30%；次日高开超过 {round(trigger * (1 + chase_pct / 100.0), 2):.2f} 不追"},
+                 "trigger_note": f"放量站上 {bo_level:.2f} 且收盘确认后买入 30%；次日高开超过 {round(trigger * (1 + chase_pct / 100.0), 2):.2f} 不追（追高上限收紧至 {chase_pct:g}%）"},
                 {"label": "02 回踩买入（加仓）", "price": round(max(bo_level, trigger * 0.97), 2), "ratio": 0.40, "requires": "pullback",
                  "trigger_note": "突破后回踩突破位/MA5 支撑区缩量企稳（收盘不破支撑）再加 40%"},
                 {"label": "03 二次突破买入（加仓）", "price": round(trigger * 1.015, 2), "ratio": 0.30, "requires": "second_breakout",
                  "trigger_note": "回踩成功后重新放量突破短期高点、板块未走弱，再加最后 30%"},
             ]
-        elif stage == "pullback":
+        elif mode == "pullback":
             sup = float(pb.get("support") or trigger)
-            # 回踩试仓：首批在支撑位附近（不高于现价）；二次突破价不得高于追高上沿
             first_price = round(min(trigger, max(sup, trigger * 0.985)), 2)
             second_price = round(min(float(pb.get("post_high") or metrics.get("high_5") or trigger) * 1.002, first_price * (1 + chase_pct / 100.0)), 2)
+            low_zone_low, low_zone_high = first_price, round(min(trigger, second_price), 2)
             batch_defs = [
-                {"label": "02 回踩买入（试仓）", "price": first_price, "ratio": 0.40, "requires": "breakout",
+                {"label": "01 回踩买入（试仓）", "price": first_price, "ratio": 0.40, "requires": "breakout",
                  "trigger_note": f"回踩支撑 {sup:.2f} 缩量企稳（量比 {pb.get('shrink_volume_ratio', '-')}）先买 40%"},
-                {"label": "03 二次突破买入（加仓）", "price": second_price, "ratio": 0.60, "requires": "second_breakout",
+                {"label": "02 二次突破买入（加仓）", "price": second_price, "ratio": 0.60, "requires": "second_breakout",
                  "trigger_note": "重新放量突破回踩前高、板块未走弱再加 60%"},
             ]
-        else:  # early / acceleration
-            breakout_price = round(max(trigger, high_20), 2)
+        else:  # dip：回踩关键均线/支撑低吸（弱势、偏离过大、非强突破形态）
+            zone_low = round(min(support_ma, ma20) if support_ma else ma20, 2)
+            zone_low = max(zone_low, round(stop_price * 1.02, 2))  # 不低于止损上方 2%，避免低吸区间贴着止损
+            zone_high = round(max(close, trigger), 2)
+            if zone_low > zone_high:
+                zone_low = round(min(support_ma, ma20, zone_high), 2)
+            low_zone_low, low_zone_high = zone_low, zone_high
+            mid = round((zone_low + zone_high) / 2.0, 2)
+            # 低吸区间的上沿（= 现价）就是首批触发价：收盘回到 [下沿, 上沿] 区间内企稳才低吸，高于上沿不追
+            trigger = zone_high
             batch_defs = [
-                {"label": "01 突破买入（试仓）", "price": breakout_price, "ratio": 0.30, "requires": "breakout",
-                 "trigger_note": f"放量突破 20 日压力位 {high_20:.2f} 确认后试仓 30%"},
-                {"label": "02 回踩买入（加仓）", "price": round(min(breakout_price * 0.985, max(trigger * 0.97, float(metrics.get("ma5") or trigger * 0.97))), 2), "ratio": 0.40, "requires": "pullback",
-                 "trigger_note": "突破后缩量回踩 MA5/压力位企稳再加 40%"},
-                {"label": "03 二次突破买入（加仓）", "price": round(breakout_price * 1.015, 2), "ratio": 0.30, "requires": "second_breakout",
-                 "trigger_note": "回踩确认后二次放量突破短期高点再加 30%"},
+                {"label": "01 回踩低吸（试仓）", "price": zone_high, "ratio": 0.40, "requires": "breakout",
+                 "trigger_note": f"等回踩至 {zone_low:.2f}–{zone_high:.2f}（MA10/MA5/MA20 支撑区）内企稳再低吸 40%，高于 {zone_high:.2f} 不追；跌破 {stop_price:.2f} 止损"},
+                {"label": "02 回踩低吸（加仓）", "price": max(zone_low, mid), "ratio": 0.35, "requires": "pullback",
+                 "trigger_note": f"在低吸区间 {zone_low:.2f}–{zone_high:.2f} 内回踩缩量企稳、收盘不破支撑再加 35%"},
+                {"label": "03 回踩低吸（加仓）", "price": zone_low, "ratio": 0.25, "requires": "pullback",
+                 "trigger_note": f"回踩至区间下沿 {zone_low:.2f} 附近缩量止跌再加最后 25%，跌破止损 {stop_price:.2f} 不补"},
             ]
         for bd in batch_defs:
             batches.append({"batch": len(batches) + 1, "label": bd["label"], "ratio": bd["ratio"], "price": bd["price"],
                             "requires": bd.get("requires", "breakout"),
                             "price_range_low": bd["price"], "price_range_high": round(bd["price"] * 1.01, 2), "trigger_note": bd["trigger_note"]})
-        # 买入区间上沿必须覆盖所有批次价位（否则后续批次永远无法成交）；触发价取首批价位
+        # 买入区间：breakout → [trigger, trigger×(1+追高上限)]；pullback/dip → [低吸下沿, 低吸上沿]（不高于现价/触发价）
         if batches:
             first_price = float(batches[0]["price"])
             if abs(first_price - trigger) > 0.005:
@@ -341,39 +371,61 @@ class TradePlanner:
                 risk_per_share = trigger - stop_price
                 if risk_per_share <= 0:
                     risk_per_share = trigger * 0.05
+        if mode == "breakout":
+            range_low = _round_price(trigger)
+            range_high = _round_price(trigger * (1 + chase_pct / 100.0))
+            # 买入区间上沿必须覆盖所有批次价位（否则后续批次永远无法成交）
             chase_pct = max(chase_pct, max((float(b["price"]) / trigger - 1.0) * 100.0 for b in batches) + 0.01)
-        # 3) 止盈：以研究用第一目标（config risk.target_gain_pct）与分批止盈取较优，每档盈亏比 >= min_rr
-        #    注：通过“上调目标价”满足 min_rr 只是标签层面的合规，真实命中率需由回测校准（见 README 审查报告）。
+            range_high = _round_price(trigger * (1 + chase_pct / 100.0))
+        else:
+            range_low = _round_price(min(low_zone_low if low_zone_low is not None else trigger, trigger))
+            range_high = _round_price(max(low_zone_high if low_zone_high is not None else trigger, trigger))
+            if range_high < range_low:
+                range_low, range_high = range_high, range_low
+            # 低吸模式：所有批次都落在 [下沿, 上沿] 内，区间上沿就是现价/触发价，不追高
+            range_high = _round_price(max(range_high, trigger))
+        # 3) 止盈：只用真实技术阻力位（v2_analysis 算出的 target_price / resistances），删除“倒推凑数”
         min_rr = float(tp_cfg.get("min_risk_reward_ratio", 2.0))
-        target_gain = float(metrics.get("target_gain_pct") or 12.0)
+        real_rr_floor = float(tp_cfg.get("min_real_risk_reward", 1.5))
+        target_gain = float(metrics.get("target_gain_pct") or 0.0)
+        target_price = float(metrics.get("target_price") or 0.0)
+        target_basis = str(metrics.get("target_basis") or "")
+        resistances = list(metrics.get("resistances") or [])
         atr_ref = float(metrics.get("atr") or 0.0)
         tp_batches = list(tp_cfg.get("batches") or [{"gain_pct": target_gain, "reduce_ratio": 1.0}])
-        if atr_ref > 0:
-            # 第一目标不低于 1.5×ATR（过滤日内噪音），但仍受 target_gain 与 min_rr 约束
-            atr_target_gain = round(atr_ref * 1.5 / trigger * 100.0, 2) if trigger > 0 else target_gain
-            tp_batches[0] = {**tp_batches[0], "gain_pct": max(float(tp_batches[0].get("gain_pct", 0.0)), atr_target_gain)}
+        # 第一目标 = 真实阻力位（target_price）；若无则退回 1.5×ATR 量度涨幅（同为真实波动，非凑数）
+        if target_price <= trigger:
+            target_price = _round_price(trigger + 1.5 * atr_ref) if atr_ref > 0 else _round_price(trigger * 1.05)
+            target_basis = target_basis or f"现价 + 1.5×ATR（{atr_ref:.2f}）"
+        tp1_gain = round((target_price / trigger - 1.0) * 100.0, 2)
         targets: list[dict[str, Any]] = []
-        for idx, batch in enumerate(tp_batches, start=1):
-            gain = max(float(batch.get("gain_pct", 0.0)), target_gain)
-            price_t = _round_price(trigger * (1.0 + gain / 100.0))
-            rr = (price_t - trigger) / risk_per_share
-            if rr < min_rr:
-                price_t = _round_price(trigger + risk_per_share * min_rr)
-                rr = (price_t - trigger) / risk_per_share
-            targets.append({"batch": idx, "gain_pct": round((price_t / trigger - 1.0) * 100.0, 2), "price": price_t,
-                            "reduce_ratio": float(batch.get("reduce_ratio", 0.0)), "risk_reward_ratio": round(rr, 2)})
-        if not targets:
-            targets.append({"batch": 1, "gain_pct": round(target_gain, 2), "price": _round_price(trigger * (1 + target_gain / 100.0)), "reduce_ratio": 1.0,
-                            "risk_reward_ratio": round(target_gain / stop_pct, 2)})
+        # 第一档：真实阻力位
+        rr1 = (target_price - trigger) / risk_per_share if risk_per_share > 0 else 0.0
+        targets.append({"batch": 1, "gain_pct": tp1_gain, "price": _round_price(target_price), "reduce_ratio": float(tp_batches[0].get("reduce_ratio", 0.3)) if tp_batches else 0.3,
+                        "risk_reward_ratio": round(rr1, 2), "basis": target_basis, "source": "resistance"})
+        # 第二档：下一档真实阻力（resistances[1]）若存在且高于第一目标，否则第一目标 + 1×ATR 量度
+        next_res = next((r for r in resistances if float(r.get("price") or 0) > target_price * 1.01), None)
+        tp2_price = float(next_res["price"]) if next_res else (target_price + max(atr_ref, target_price * 0.02))
+        tp2_basis = next_res["label"] + f" {float(next_res['price']):.2f}" if next_res else f"第一目标 + 1×ATR（{atr_ref:.2f}）"
+        rr2 = (tp2_price - trigger) / risk_per_share if risk_per_share > 0 else 0.0
+        targets.append({"batch": 2, "gain_pct": round((tp2_price / trigger - 1.0) * 100.0, 2), "price": _round_price(tp2_price), "reduce_ratio": float(tp_batches[1].get("reduce_ratio", 0.4)) if len(tp_batches) > 1 else 0.4,
+                        "risk_reward_ratio": round(rr2, 2), "basis": tp2_basis, "source": "resistance" if next_res else "atr"})
+        # 第三档：第一目标 + 2×ATR 量度（或 20 日高 × 1.05 取高者），仅作趋势延伸参考
+        tp3_price = max(tp2_price + max(atr_ref, tp2_price * 0.02), float(metrics.get("high_20") or tp2_price) * 1.05)
+        rr3 = (tp3_price - trigger) / risk_per_share if risk_per_share > 0 else 0.0
+        targets.append({"batch": 3, "gain_pct": round((tp3_price / trigger - 1.0) * 100.0, 2), "price": _round_price(tp3_price), "reduce_ratio": float(tp_batches[2].get("reduce_ratio", 0.3)) if len(tp_batches) > 2 else 0.3,
+                        "risk_reward_ratio": round(rr3, 2), "basis": f"第二目标 + 1×ATR / 20日高×1.05（趋势延伸参考）", "source": "atr_extension"})
         min_rr_actual = min(t["risk_reward_ratio"] for t in targets)
+        first_rr = targets[0]["risk_reward_ratio"]
         weighted_rr = sum(t["risk_reward_ratio"] * t["reduce_ratio"] for t in targets) / max(1e-9, sum(t["reduce_ratio"] for t in targets))
         actionable = True
-        if min_rr_actual < min_rr - 1e-9:
+        # 真实盈亏比门槛：第一目标 rr < min_real_risk_reward(1.5) → 降级为观察（不生成可执行建仓建议），绝不倒推凑数
+        if first_rr < real_rr_floor - 1e-9:
             actionable = False
-            notes.append(f"第一目标盈亏比 {min_rr_actual:.2f}:1 低于要求 {min_rr:g}:1，不生成可执行建仓建议。")
-        if metrics.get("market_blocked") or not regime.get("allow_new_positions", True):
+            notes.append(f"第一目标（{target_basis}）真实盈亏比 {first_rr:.2f}:1 低于最低要求 {real_rr_floor:g}:1，降级为观察，不生成可执行建仓建议（不倒推目标价）。")
+        if metrics.get("market_blocked") or not regime.get("allow_new_positions", True) or float(regime.get("max_total_position_pct", 80.0) or 0.0) <= 0.0:
             actionable = False
-            notes.append("市场环境不满足做多条件，禁止新开仓。")
+            notes.append("市场环境不满足做多条件（禁止新开仓 / 总仓位上限为 0），强制不可执行、仓位归零。")
         # 4) 仓位：风险预算反推 + 单票/总仓上限 + 组合总风险预算
         max_single_pct = float(rl.get("max_single_position_pct", 25.0))
         max_total_pct = float(rl.get("max_total_position_pct", 80.0))
@@ -423,10 +475,10 @@ class TradePlanner:
             code=code, name=name, created_at=now, trade_date=trade_date,
             score=float(candidate.get("score")) if candidate.get("score") is not None else None,
             rating=str(candidate.get("rating") or ""), sector=str(metrics.get("sw_industry") or metrics.get("sector_name") or ""),
-            current_price=round(close, 2), trigger_type=("pullback" if stage == "pullback" else "breakout"),
-            resistance=round(float(metrics.get("box_high") or metrics.get("high_20") or trigger), 2),
-            entry_trigger_price=_round_price(trigger), entry_range_low=_round_price(trigger),
-            entry_range_high=_round_price(trigger * (1 + chase_pct / 100.0)), entry_batches=batches,
+            current_price=round(close, 2), trigger_type=mode,
+            resistance=round(float(target_price), 2),
+            entry_trigger_price=_round_price(trigger), entry_range_low=range_low,
+            entry_range_high=range_high, entry_batches=batches,
             stop_loss_price=_round_price(stop_price), stop_loss_basis=basis, stop_loss_pct=-stop_pct,
             take_profit_targets=targets, trailing_stop=trailing, risk_reward_ratio=round(min_rr_actual, 2),
             total_capital=total_capital, max_position_pct=max_single_pct, risk_based_position_pct=round(risk_based_pct, 2),
@@ -445,6 +497,10 @@ class TradePlanner:
             "atr_stop": metrics.get("atr_stop"), "support_price": support, "expected_value_pct": metrics.get("expected_value_pct"),
             "portfolio_max_loss_pct": portfolio_max_loss_pct, "portfolio_worst_case_pct": worst_case_pct,
             "stop_atr_k": float((self.config.get("screener", {}).get("strategies", {}).get("mainline_leader_v2", {}).get("risk", {}) or {}).get("atr_stop_k", 2.2)),
+            "entry_mode": mode, "entry_mode_label": mode_label, "chase_limit_pct": chase_pct,
+            "real_target_price": _round_price(target_price), "real_target_basis": target_basis,
+            "real_first_rr": round(first_rr, 2), "min_real_risk_reward": real_rr_floor,
+            "risk_reward_note": "盈亏比按真实技术阻力位（前高/60日高/布林上轨/整数关口）测算，未达标即降级为观察，不倒推目标价",
         })
         return plan
 
@@ -499,16 +555,30 @@ class TradePlanner:
         # 组合总风险预算：已有活跃计划的理论最大亏损（占总资金%）占用；新计划不得超过 portfolio_max_loss_pct
         portfolio_budget = float(rl.get("portfolio_max_loss_pct", 3.0))
         used_risk_pct = sum(float(p.get("max_loss_pct_of_capital") or 0.0) for p in existing if _is_active(p))
-        new_today = 0
+        # 单日新开仓名额：同一天内多次运行（或已有活跃计划就是今天生成的）必须合并计数，否则每次运行都重置为 0 会放行超过上限
+        today = str((market_regime or {}).get("as_of") or (market_regime or {}).get("trade_date") or "")
+        if not today:
+            today = datetime.now().strftime("%Y-%m-%d")
+        new_today = sum(1 for p in existing if _is_active(p) and (str(p.get("trade_date") or p.get("run_date") or p.get("created_at") or "")[:10] == today))
+        # 实时风控熔断：大盘禁止新开仓 / 总仓位上限 ≤ 0 / 状态为空仓或降仓 → 全部新计划强制不可执行、仓位归零
+        regime_state = str((market_regime or {}).get("state") or "").lower()
+        regime_label = str((market_regime or {}).get("label") or "")
+        # 实时风控熔断条件（与顶部状态栏口径一致）：allow_new_positions=False 或 允许总仓位上限 ≤ 0
+        risk_brake = (not bool((market_regime or {}).get("allow_new_positions", True))) or regime_cap <= 0.0
         plans: list[dict[str, Any]] = []
         for rec in records:
             plan = self.build_plan(rec, market_regime)
             plan["notes"] = list(plan.get("notes") or [])
+            if risk_brake and plan.get("actionable"):
+                plan["actionable"] = False
+                plan["allocated_position_pct"] = 0.0
+                plan["notes"].append(f"实时风控熔断：{regime_label or regime_state}（允许总仓位上限 {regime_cap:g}%，禁止新开仓），本计划强制不可执行、仓位归零。")
+                self._zero_batches(plan)
             if plan.get("actionable"):
                 if new_today >= max_new:
                     plan["actionable"] = False
                     plan["allocated_position_pct"] = 0.0
-                    plan["notes"].append(f"超出单日新开仓上限（{max_new} 只），本标的列入观察，不占资金。")
+                    plan["notes"].append(f"超出单日新开仓上限（{max_new} 只，今日已占用 {new_today} 个名额），本标的列入观察，不占资金。")
                     self._zero_batches(plan)
                 elif remaining_total <= 0.01:
                     plan["actionable"] = False
@@ -538,6 +608,9 @@ class TradePlanner:
                         remaining_total -= plan["allocated_position_pct"]
                         used_risk_pct += float(plan.get("max_loss_pct_of_capital") or 0.0)
                         new_today += 1
+                    else:
+                        # 降级为观察时必须同步清零批次股数/金额，避免残留可买入股数
+                        self._zero_batches(plan)
             plans.append(plan)
         return plans
 
@@ -593,8 +666,9 @@ class TradePlanner:
         lines.append("")
         lines.append("#### 1. 建仓规则（分批 3:4:3）")
         lines.append("")
-        lines.append(f"- 触发方式：{'突破压力位' if p.get('trigger_type') == 'breakout' else '回调支撑位'}；参考压力位/支撑位 {p.get('resistance')} 元")
-        lines.append(f"- 建议买入触发价：**{p.get('entry_trigger_price'):.2f} 元**；买入区间：**{p.get('entry_range_low'):.2f} – {p.get('entry_range_high'):.2f} 元**（超过区间上沿不追高）")
+        mode_label = p.get("entry_mode_label") or ("突破追高" if p.get("trigger_type") == "breakout" else "回踩低吸")
+        lines.append(f"- 买点模式：**{mode_label}**（{p.get('entry_mode') or p.get('trigger_type')}）；参考第一目标阻力位 {p.get('resistance')} 元")
+        lines.append(f"- 建议买入触发价：**{p.get('entry_trigger_price'):.2f} 元**；买入区间：**{p.get('entry_range_low'):.2f} – {p.get('entry_range_high'):.2f} 元**（超过区间上沿不追高；追高上限 {float(p.get('chase_limit_pct') or 0):g}%）")
         lines.append("")
         lines.append("| 批次 | 建仓点位(元) | 触发说明 | 占总资金比例 | 计划金额(元) | 股数(股) | 手数 |")
         lines.append("|---|---:|---|---:|---:|---:|---:|")
@@ -618,7 +692,9 @@ class TradePlanner:
             ep = profit_map.get(t["batch"], {})
             lines.append(f"| 第{t['batch']}目标 | {t['gain_pct']:+.2f}% | {t['price']:.2f} | {t['reduce_ratio'] * 100:.0f}% | {t['risk_reward_ratio']:.2f} : 1 | {ep.get('profit_yuan_est', 0.0):.2f} |")
         lines.append("")
-        lines.append(f"- 最低目标盈亏比：**{p.get('risk_reward_ratio'):.2f} : 1**（要求 ≥ {self.tp.get('take_profit', {}).get('min_risk_reward_ratio', 2.0):g} : 1）；加权盈亏比 {p.get('weighted_risk_reward_ratio'):.2f} : 1")
+        lines.append(f"- 真实盈亏比（按真实技术阻力位测算，未达标降级为观察、绝不倒推目标价）：第一目标 **{p.get('real_first_rr', p.get('risk_reward_ratio')):.2f} : 1**（要求 ≥ {p.get('min_real_risk_reward', 1.5):g} : 1）；各档最低 {p.get('risk_reward_ratio'):.2f} : 1；加权 {p.get('weighted_risk_reward_ratio'):.2f} : 1")
+        if p.get("real_target_basis"):
+            lines.append(f"- 第一目标依据：{p.get('real_target_basis')}（{p.get('real_target_price')} 元）")
         tr = p.get("trailing_stop") or {}
         if tr.get("enabled"):
             lines.append(f"- 移动止盈：浮盈达到 +{tr.get('activate_after_gain_pct'):g}% 后启动，从最高价回撤 {tr.get('trail_distance_pct'):g}% 触发止盈；浮盈超过 +{tr.get('tighten_after_gain_pct'):g}% 后回撤阈值收紧至 {tr.get('tighten_distance_pct'):g}%。")

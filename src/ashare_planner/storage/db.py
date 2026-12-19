@@ -194,6 +194,43 @@ class Storage:
     def set_plan_status(self, plan_id: str, status: str) -> None:
         self._execute("UPDATE trade_plans SET status=? WHERE plan_id=?", (status, plan_id))
 
+    def expire_plans_before(self, latest_run_date: str | None) -> int:
+        """V2.0 跨日计划隔离：把非最新交易日生成、仍未触发买入的旧计划标记为 expired。
+
+        - 只处理 status IN ('watching','active') 且 paper_positions 未形成持仓（remaining_shares=0）的计划；
+        - status='holding' 的已有持仓计划保留；closed 不动；无最新运行日时不处理；
+        - 同步把对应 paper_positions 中未成交的 watching/observing 记录标为 expired，避免追踪池继续显示「待触发」。
+        """
+        if not latest_run_date:
+            return 0
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT plan_id, code FROM trade_plans WHERE status IN ('watching','active') AND run_date<>?", (latest_run_date,)
+            ).fetchall()
+            if not rows:
+                return 0
+            held_codes: set[str] = set()
+            for r in self._conn.execute("SELECT code, state_json FROM paper_positions WHERE status='holding'").fetchall():
+                try:
+                    st = json.loads(r["state_json"] or "{}")
+                except Exception:  # noqa: BLE001
+                    st = {}
+                if int(st.get("remaining_shares") or 0) > 0 or int(st.get("original_shares") or 0) > 0:
+                    held_codes.add(r["code"])
+            expired = 0
+            for r in rows:
+                if r["code"] in held_codes:
+                    continue
+                self._conn.execute("UPDATE trade_plans SET status='expired', actionable=0 WHERE plan_id=?", (r["plan_id"],))
+                self._conn.execute(
+                    "UPDATE paper_positions SET status='expired' WHERE plan_id=? AND status IN ('watching','observing') AND COALESCE(json_extract(state_json,'$.remaining_shares'),0)=0",
+                    (r["plan_id"],),
+                )
+                expired += 1
+            if expired:
+                self._conn.commit()
+            return expired
+
     def get_candidates(self, run_date: str | None = None) -> list[dict[str, Any]]:
         if run_date:
             rows = self._query("SELECT * FROM candidates WHERE run_date=? ORDER BY rank", (run_date,))

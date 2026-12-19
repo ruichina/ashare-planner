@@ -169,6 +169,11 @@ class AppService:
         stats["actionable_count"] = sum(1 for p in plans if p.get("actionable"))
         self.storage.save_screen_run(date, all_records, stats)
         saved = self.storage.save_plans(date, plans)
+        # V2.0 跨日计划隔离：非最新交易日生成、仍未触发的旧计划自动标记 expired（holding 保留）
+        try:
+            self.storage.expire_plans_before(date)
+        except Exception as exc:  # noqa: BLE001
+            self.logger.warning("旧计划过期标记失败（不影响本次选股）: %s", exc)
         saved_map = {s["code"]: s for s in saved}
         for p in plans:
             info = saved_map.get(p["code"], {})

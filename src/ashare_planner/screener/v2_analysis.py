@@ -65,7 +65,50 @@ def compute_v2_frame(bars: pd.DataFrame, atr_period: int = 14) -> pd.DataFrame:
     df["low_60"] = df["low"].rolling(60, min_periods=1).min()
     df["high_5"] = df["high"].rolling(5, min_periods=1).max()
     df["high_10"] = df["high"].rolling(10, min_periods=1).max()
+    # 布林上轨（20,2）：真实技术阻力位之一（用于第一目标测算，不做事后倒推）
+    std20 = c.rolling(20, min_periods=20).std(ddof=0)
+    df["boll_upper"] = df["ma20"] + 2.0 * std20
     return df
+
+
+def real_resistance_levels(close: float, high_20: float | None, prev_high_20: float | None, high_60: float | None,
+                           boll_upper: float | None, min_gap_pct: float = 0.3) -> list[dict[str, Any]]:
+    """真实技术阻力位（全部 > 现价，按由近到远排序）：前高 / 60 日高 / 布林上轨 / 上方整数关口。
+
+    只使用当下可见的客观价位，不依赖未来数据，也不为凑盈亏比而虚构。
+    """
+    if close <= 0:
+        return []
+    floor = close * (1.0 + min_gap_pct / 100.0)
+    raw: list[tuple[str, float | None]] = [
+        ("20日箱体前高", high_20),
+        ("昨日20日高点", prev_high_20),
+        ("60日波段高点", high_60),
+        ("布林上轨", boll_upper),
+    ]
+    out: list[dict[str, Any]] = []
+    seen: set[float] = set()
+    for label, val in raw:
+        if val is None:
+            continue
+        try:
+            v = float(val)
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(v) or v < floor:
+            continue
+        key = round(v, 2)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({"label": label, "price": round(v, 2)})
+    if not out:
+        # 上方没有任何结构阻力位时，才用最近的上方整元关口作为参考阻力
+        whole = float(math.floor(close + 1e-9) + 1)
+        if whole >= floor:
+            out.append({"label": f"{whole:.0f} 元整数关口", "price": round(whole, 2)})
+    out.sort(key=lambda x: x["price"])
+    return out
 
 
 def _box_before(df: pd.DataFrame, idx: int, box_days: int) -> tuple[float, float]:
@@ -264,7 +307,22 @@ def analyze_stock(bars: pd.DataFrame, cfg: dict[str, Any]) -> dict[str, Any] | N
     stop_price = min(stop_price, entry_trigger * 0.999)
     stop_pct = (entry_trigger - stop_price) / entry_trigger * 100.0 if entry_trigger > 0 else 99.0
     target_gain = float(rcfg.get("target_gain_pct", 12.0))
-    rr = target_gain / stop_pct if stop_pct > 0 else 0.0
+    # 真实阻力位：第一目标取「最近的真实技术阻力」；盈亏比 = (真实阻力 − 触发价) / 止损空间，绝不倒推凑数。
+    boll_val = _num(row.get("boll_upper"), float("nan"))
+    resistances = real_resistance_levels(close, float(row["high_20"]), float(df["high_20"].iloc[idx - 1]) if idx >= 1 else None,
+                                         float(row["high_60"]) if pd.notna(row.get("high_60")) else None,
+                                         boll_val if not math.isnan(boll_val) else None)
+    first_res = resistances[0] if resistances else None
+    if first_res is not None and first_res["price"] > close:
+        target_price = float(first_res["price"])
+        target_gain = (target_price / close - 1.0) * 100.0
+        target_basis = f"{first_res['label']} {target_price:.2f}"
+    else:
+        # 上方无任何技术阻力（极少见：创历史新高且远离整数关口）→ 退回 1.5×ATR 量度涨幅作为参考目标
+        target_price = close + 1.5 * atr if atr > 0 else close * (1 + target_gain / 100.0)
+        target_gain = (target_price / close - 1.0) * 100.0
+        target_basis = f"上方无技术阻力，按 1.5×ATR 量度涨幅 {target_price:.2f}"
+    rr = (target_price - close) / (close - stop_price) if (close - stop_price) > 0 else 0.0
     win_rate = float(rcfg.get("default_win_rate", 0.40))
     cost_pct = 0.35  # 佣金+印花税+滑点估算（双边）
     expected_value = win_rate * target_gain - (1.0 - win_rate) * stop_pct - cost_pct
@@ -286,7 +344,11 @@ def analyze_stock(bars: pd.DataFrame, cfg: dict[str, Any]) -> dict[str, Any] | N
         "breakout": breakout_today, "pullback": pullback_info, "second_breakout": bool(second_breakout),
         "entry_trigger": round(entry_trigger, 2), "support_price": round(support_price, 3), "box_high": round(box_high, 2),
         "atr_stop": round(atr_stop, 3), "stop_price": round(stop_price, 2), "stop_pct": round(stop_pct, 2),
-        "target_gain_pct": target_gain, "risk_reward": round(rr, 2), "win_rate_assumed": win_rate, "expected_value_pct": round(expected_value, 3),
+        "target_gain_pct": round(target_gain, 2), "risk_reward": round(rr, 2), "win_rate_assumed": win_rate, "expected_value_pct": round(expected_value, 3),
+        "target_price": round(target_price, 2), "target_basis": target_basis,
+        # 低吸安全垫参考位：回踩 MA5/MA10/MA20 的最近支撑（仅参考，不改变结构止损）
+        "support_ma": round(max([v for v in (ma10, ma5) if v and v <= close * 1.005] or [ma20]), 3),
+        "resistances": resistances, "boll_upper": round(boll_val, 3) if not math.isnan(boll_val) else None,
         "high_20": round(float(row["high_20"]), 2), "prev_high_20": round(float(df["high_20"].iloc[idx - 1]), 2) if idx >= 1 else round(float(row["high_20"]), 2),
         "low_20": round(float(row["low_20"]), 2), "high_5": round(float(row["high_5"]), 2), "high_60": round(float(row["high_60"]), 2),
         "days_above_ma20": int(_num(row.get("days_above_ma20"), 0)), "bars_count": int(len(df)),
