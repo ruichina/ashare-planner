@@ -25,7 +25,7 @@ const ctx = {
 }
 mod.apply(ctx, { root: pkgDir.replace(/[\\/]+$/, '').replace(/\\/g, '/') })
 
-const expectedTools = ['planner_dashboard', 'planner_run_detail', 'planner_regime', 'planner_run_screen', 'planner_track', 'planner_status', 'planner_report']
+const expectedTools = ['planner_dashboard', 'planner_run_detail', 'planner_regime', 'planner_run_screen', 'planner_track', 'planner_status', 'planner_report', 'real_portfolio_view', 'real_portfolio_add', 'real_portfolio_update', 'real_portfolio_remove', 'real_portfolio_set_cash', 'real_portfolio_refresh', 'position_smart_levels', 'position_analysis']
 assert.deepEqual([...tools.keys()], expectedTools)
 
 const call = async (name, args = {}) => {

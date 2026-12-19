@@ -24,6 +24,14 @@ const expectedRequired = {
   planner_track: [],
   planner_status: [],
   planner_report: [],
+  real_portfolio_view: [],
+  real_portfolio_add: ['code', 'shares', 'cost_price'],
+  real_portfolio_update: ['code'],
+  real_portfolio_remove: ['code'],
+  real_portfolio_set_cash: ['cash'],
+  real_portfolio_refresh: [],
+  position_smart_levels: [],
+  position_analysis: [],
 }
 assert.deepEqual([...tools.keys()].sort(), Object.keys(expectedRequired).sort())
 
@@ -55,4 +63,4 @@ for (const tool of tools.values()) {
   assert.equal(fn.function.parameters.type, 'object', `${tool.name} function.parameters.type`)
 }
 
-console.log('tool schema: all 7 planner tools expose valid object JSON Schema')
+console.log(`tool schema: all ${tools.size} planner/real-portfolio tools expose valid object JSON Schema`)

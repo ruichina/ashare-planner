@@ -28,7 +28,7 @@ window.__ModuleLoader__.load({
 
     const zh = {
       nav: '选股工作台',
-      vOverview: '仪表盘', vScreen: '今日选股', vPlans: '交易计划', vPositions: '持仓',
+      vOverview: '仪表盘', vScreen: '今日选股', vPlans: '交易计划', vPositions: '持仓', vAnalysis: '持仓分析',
       vReports: '复盘报告', vBacktest: '回测验证', vRegime: '行业强度', vSources: '数据源', vCode: '引擎源码',
       refresh: '刷新', refreshing: '刷新中…', loading: '正在读取选股引擎数据…', retry: '重试',
       loadFailed: '读取失败', runScreen: '开始选股', runTrack: '盘后追踪', testSources: '连通性测试',
@@ -571,9 +571,9 @@ window.__ModuleLoader__.load({
         h('div', { key: 'strip', style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', flexShrink: 0 } }, [
           h('span', { key: 'run', style: { fontSize: 11.5, color: C.dim, fontFamily: MONO } }, `最新运行 ${dash?.latest_run?.run_date ?? '—'} · ${stats.strategy === 'mainline_leader_v2' ? t('strategyV2') : t('strategyV1')} · 候选 ${dash?.latest_run?.candidate_count ?? 0} 只 · 可执行 ${dash?.latest_run?.actionable_count ?? 0} 只`),
           h('span', { key: 'sep', style: { color: C.faint } }, '|'),
-          h('span', { key: 'acct', style: { fontSize: 11.5, color: C.dim } }, '模拟权益 ', h('span', { style: { color: C.accent, fontFamily: MONO, fontWeight: 700 } }, money(acct.equity)), ` · 持仓 ${acct.holding_count ?? 0} 只 · 观察 ${acct.watching_count ?? 0} 只`),
+          h('span', { key: 'acct', style: { fontSize: 11.5, color: C.dim } }, '真实总资产 ', h('span', { style: { color: C.accent, fontFamily: MONO, fontWeight: 700 } }, money(dash?.real_portfolio?.total_assets)), ` · 现金 ${money(dash?.real_portfolio?.cash)} · 持仓 ${myPos.length} 只 · 追踪池 ${acct.holding_count ?? 0} 只`),
           h('span', { key: 'sep2', style: { color: C.faint } }, '|'),
-          h('span', { key: 'my', style: { fontSize: 11.5, color: C.dim } }, `我的持仓 ${myPos.length} 只 `, myPos.length ? h('span', { style: { color: toneOf(myPnl), fontFamily: MONO } }, `(${myPnl >= 0 ? '+' : ''}${money(myPnl)} 元)`) : null),
+          h('span', { key: 'my', style: { fontSize: 11.5, color: C.dim } }, `真实浮盈 `, myPos.length ? h('span', { style: { color: toneOf(myPnl), fontFamily: MONO } }, `${myPnl >= 0 ? '+' : ''}${money(myPnl)} 元`) : '—'),
           h('div', { key: 'spacer', style: { flex: 1 } }),
           h('div', { key: 'filters', style: { display: 'flex', gap: 4 } }, [['all', `全部 ${counts.all}`], ['exec', `可执行 ${counts.exec}`], ['watch', `观察 ${counts.watch}`]].map(([id, label]) => h('button', {
             key: id, type: 'button', onClick: () => setFilter(id),
@@ -645,9 +645,9 @@ window.__ModuleLoader__.load({
         : null
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 } }, [
         h('div', { key: 'cards', style: { display: 'flex', gap: 10, flexWrap: 'wrap' } }, [
-          h(Card, { key: 'equity', label: '模拟账户总权益', value: money(acct.equity), color: C.accent, accent: true, sub: `现金 ${money(acct.cash)} · 持仓 ${acct.holding_count ?? 0} 只` }),
-          h(Card, { key: 'ret', label: '累计模拟收益率', value: pct(acct.total_return_pct), color: toneOf(acct.total_return_pct), sub: `已实现 ${money(acct.realized_pnl)} · 浮动 ${money(acct.unrealized_pnl)}` }),
-          h(Card, { key: 'win', label: '累计模拟胜率', value: acct.win_rate_pct === null || acct.win_rate_pct === undefined ? '暂无样本' : `${fixed(acct.win_rate_pct, 1)}%`, small: true, sub: `${acct.win_count ?? 0} 胜 / ${acct.loss_count ?? 0} 负 / ${acct.closed_count ?? 0} 清仓` }),
+          (() => { const rp = dash?.real_portfolio ?? {}; return h(Card, { key: 'equity', label: '真实账户总资产', value: money(rp.total_assets), color: C.accent, accent: true, sub: `现金 ${money(rp.cash)} · 持仓 ${rp.position_count ?? 0} 只 · 浮动盈亏 ${money(rp.pnl)}` }) })(),
+          h(Card, { key: 'ret', label: '真实持仓收益率', value: pct(dash?.real_portfolio?.pnl_pct), color: toneOf(dash?.real_portfolio?.pnl_pct), sub: `持仓市值 ${money(dash?.real_portfolio?.market_value)} · 仓位 ${fixed(dash?.real_portfolio?.position_pct, 1)}%` }),
+          h(Card, { key: 'win', label: '累计模拟胜率（追踪池）', value: acct.win_rate_pct === null || acct.win_rate_pct === undefined ? '暂无样本' : `${fixed(acct.win_rate_pct, 1)}%`, small: true, sub: `${acct.win_count ?? 0} 胜 / ${acct.loss_count ?? 0} 负 / ${acct.closed_count ?? 0} 清仓 · 仅模拟追踪` }),
           h(Card, { key: 'regime', label: '市场环境（v2）', value: regimeWord(v2.regime, t), color: v2.allow_long ? C.accent : C.warn, small: true, sub: `市场评分 ${fixed(v2.score, 1)} · ${v2.allow_long ? '允许做多' : '禁止新开仓'}` }),
           h(Card, { key: 'plan', label: '可执行交易计划', value: String(execPlans.length), color: execPlans.length ? C.accent : C.text, sub: `口径：待触发的可执行计划（共 ${plans.filter((p) => p.actionable).length} 条可执行）· 总仓位上限 ${fixed(run?.regime?.max_total_position_pct, 0)}%` }),
         ]),
@@ -955,99 +955,254 @@ window.__ModuleLoader__.load({
       return { observing: t('stObserving'), watching: t('stWatching'), holding: t('stHolding'), closed: t('stClosed') }[s] ?? s ?? '—'
     }
 
-    /* ------------------------------------------ positions v3: manual add + advice */
+    /* ------------------------------------------ positions v4: real portfolio ledger */
 
-    /** Modal for adding (or adding to) a manual simulated position; searches the local snapshot. */
-    function ManualAddDialog(props) {
-      const { t, onCancel, onAdded } = props
-      const [query, setQuery] = React.useState('')
+    /** Field styles shared by the real-portfolio dialogs. */
+    const fieldInput = { background: C.bg, color: C.text, border: `1px solid ${C.border}`, borderRadius: 5, padding: '6px 9px', fontSize: 12.5, width: '100%', boxSizing: 'border-box', outline: 'none', fontFamily: MONO }
+    const fieldLabel = { fontSize: 11, color: C.dim, marginBottom: 4, display: 'block' }
+    const modalBackdrop = { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.68)', zIndex: 50, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }
+
+    /** Small labelled form field. */
+    function Field(props) {
+      return h('div', { style: props.style || {} }, [
+        h('label', { key: 'l', style: fieldLabel }, props.label),
+        h('input', {
+          key: 'i', type: props.type || 'text', inputMode: props.inputMode, step: props.step, min: props.min, max: props.max,
+          value: props.value, onChange: props.onChange, placeholder: props.placeholder, disabled: props.disabled,
+          autoFocus: props.autoFocus, style: { ...fieldInput, ...(props.disabled ? { opacity: 0.6 } : {}) },
+        }),
+        props.hint ? h('div', { key: 'h', style: { fontSize: 10.5, color: C.faint, marginTop: 3, lineHeight: 1.5 } }, props.hint) : null,
+      ])
+    }
+
+    /** Shared dialog frame: header, scrollable body, footer. */
+    function DialogFrame(props) {
+      const { title, subtitle, onClose, children, footer, width } = props
+      return h('div', { role: 'dialog', 'aria-modal': 'true', 'aria-label': title, onClick: onClose, style: modalBackdrop }, [
+        h('div', { key: 'dlg', onClick: (e) => e.stopPropagation(), style: { width: width || 500, maxWidth: '100%', maxHeight: '88vh', overflow: 'hidden', background: C.panel, border: `1px solid ${C.borderStrong}`, borderRadius: 10, boxShadow: '0 20px 60px rgba(0,0,0,0.6)', display: 'flex', flexDirection: 'column' } }, [
+          h('div', { key: 'hd', style: { display: 'flex', alignItems: 'center', gap: 8, padding: '11px 14px', borderBottom: `1px solid ${C.border}`, background: C.bg2 } }, [
+            h('span', { key: 't', style: { fontSize: 14, fontWeight: 700 } }, title),
+            subtitle ? h('span', { key: 'h', style: { fontSize: 11, color: C.faint } }, subtitle) : null,
+            h('button', { key: 'x', type: 'button', onClick: onClose, 'aria-label': '关闭', style: { marginLeft: 'auto', border: 'none', background: 'transparent', color: C.dim, fontSize: 18, cursor: 'pointer', lineHeight: 1 } }, '×'),
+          ]),
+          h('div', { key: 'body', style: { padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: 10, overflow: 'auto' } }, children),
+          footer ? h('div', { key: 'ft', style: { display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 8, padding: '10px 14px', borderTop: `1px solid ${C.border}`, background: C.bg2 } }, footer) : null,
+        ]),
+      ])
+    }
+
+    /** Stock picker used by "添加真实持仓": search local snapshot, or directly fetch a 6-digit code. */
+    function StockPicker(props) {
+      const { onPick, picked, query, setQuery } = props
       const [results, setResults] = React.useState([])
       const [searching, setSearching] = React.useState(false)
-      const [picked, setPicked] = React.useState(null)
-      const [form, setForm] = React.useState({ shares: '100', cost_price: '', stop_loss: '', take_profit: '', note: '' })
+      const [searchError, setSearchError] = React.useState(null)
+      const timer = React.useRef(null)
+      const seq = React.useRef(0)
+      // Typing a complete 6-digit code that exists in the snapshot selects it automatically,
+      // so the user does not have to click the dropdown row before pressing 确认添加.
+      React.useEffect(() => {
+        if (picked || searching) return
+        const q = query.trim()
+        if (!/^\d{6}$/.test(q) || results.length === 0) return
+        const hit = results.find((r) => r.code === q)
+        if (hit) onPick(hit)
+      }, [query, results, searching, picked, onPick])
+      React.useEffect(() => {
+        window.clearTimeout(timer.current)
+        const q = query.trim()
+        if (q === '') { setResults([]); setSearching(false); setSearchError(null); return undefined }
+        setSearching(true)
+        const ticket = ++seq.current
+        timer.current = window.setTimeout(() => {
+          request('search', { query: q }, { timeoutMs: 15000 })
+            .then((v) => { if (ticket === seq.current) { setResults(Array.isArray(v?.items) ? v.items : []); setSearchError(null) } })
+            .catch((e) => { if (ticket === seq.current) { setResults([]); setSearchError(e?.message ?? String(e)) } })
+            .finally(() => { if (ticket === seq.current) setSearching(false) })
+        }, 250)
+        return () => window.clearTimeout(timer.current)
+      }, [query])
+      const direct = /^\d{6}$/.test(query.trim()) && results.length === 0 && !searching
+      return h('div', null, [
+        h('label', { key: 'l', style: fieldLabel }, '搜索股票（代码 / 名称）'),
+        h('input', { key: 'i', autoFocus: true, value: query, onChange: (e) => setQuery(e.target.value), placeholder: '如 002268、电科网安、601318', style: { ...fieldInput, fontFamily: FONT } }),
+        searching ? h('div', { key: 's', style: { fontSize: 11, color: C.dim, marginTop: 4 } }, '搜索中…') : null,
+        searchError ? h('div', { key: 'se', style: { fontSize: 11, color: C.warn, marginTop: 4 } }, `本地搜索失败：${searchError}`) : null,
+        !picked && !searching && results.length > 0 && /^\d{6}$/.test(query.trim()) && results.some((r) => r.code === query.trim())
+          ? h('div', { key: 'auto', style: { fontSize: 11, color: C.accent, marginTop: 4 } }, `已自动匹配 ${query.trim()} ${results.find((r) => r.code === query.trim()).name}，可直接点「确认添加」`) : null,
+        results.length > 0 && !picked ? h('div', { key: 'res', style: { marginTop: 4, border: `1px solid ${C.border}`, borderRadius: 6, maxHeight: 200, overflow: 'auto', background: C.bg2 } }, results.map((r) => h('button', {
+          key: r.code, type: 'button', onClick: () => onPick(r),
+          style: { display: 'flex', alignItems: 'center', gap: 8, width: '100%', border: 'none', background: 'transparent', color: C.text, padding: '6px 9px', cursor: 'pointer', fontSize: 12, textAlign: 'left', borderBottom: `1px solid ${C.border}` },
+        }, [
+          h('span', { key: 'c', style: { fontFamily: MONO, color: C.accent, width: 58 } }, r.code), h('span', { key: 'n', style: { flex: 1 } }, r.name),
+          h('span', { key: 'p', style: { fontFamily: MONO, color: C.text } }, fixed(r.price)), h('span', { key: 'ch', style: { fontFamily: MONO, color: toneOf(r.change_pct), width: 58, textAlign: 'right' } }, pct(r.change_pct)),
+        ]))) : null,
+        direct && !picked ? h('button', { key: 'direct', type: 'button', onClick: () => onPick({ code: query.trim(), name: '', price: 0 }), style: { marginTop: 6, width: '100%', textAlign: 'left', border: `1px dashed ${C.accentDim}`, background: C.accentSoft, color: C.accent, borderRadius: 6, padding: '6px 9px', cursor: 'pointer', fontSize: 12 } }, `本地快照没有命中，直接添加代码 ${query.trim()}（将实时拉取名称与现价）`) : null,
+        picked ? h('div', { key: 'picked', style: { marginTop: 6, display: 'flex', alignItems: 'center', gap: 8, padding: '6px 9px', background: C.accentSoft, border: `1px solid ${C.accentDim}`, borderRadius: 6, fontSize: 12 } }, [
+          h('span', { key: 'c', style: { fontFamily: MONO, color: C.accent, fontWeight: 700 } }, picked.code), h('span', { key: 'n', style: { fontWeight: 600 } }, picked.name || '（名称由实时行情补全）'),
+          h('button', { key: 're', type: 'button', onClick: () => { onPick(null); setQuery(''); setResults([]) }, style: { marginLeft: 'auto', border: 'none', background: 'transparent', color: C.dim, cursor: 'pointer', fontSize: 11 } }, '重选'),
+        ]) : null,
+      ])
+    }
+
+    /**
+     * Add / edit one real position.
+     * mode="add": optional preset from the tracking pool; mode="edit": edit shares/cost/stop/take/note only.
+     */
+    function RealPositionDialog(props) {
+      const { mode, initial, t, onCancel, onSaved } = props
+      const editing = mode === 'edit'
+      const init = initial || {}
+      const [picked, setPicked] = React.useState(editing || init.code ? { code: init.code, name: init.name || '', price: init.price || init.cost_price || 0 } : null)
+      const [query, setQuery] = React.useState('')
+      const [form, setForm] = React.useState({
+        shares: init.shares !== undefined && init.shares !== null && init.shares !== '' ? String(init.shares) : '100',
+        cost_price: init.cost_price !== undefined && init.cost_price !== null && init.cost_price !== '' ? String(init.cost_price) : '',
+        stop_loss: init.stop_loss !== undefined && init.stop_loss !== null ? String(init.stop_loss) : '',
+        take_profit: init.take_profit !== undefined && init.take_profit !== null ? String(init.take_profit) : '',
+        note: init.note || '',
+      })
       const [quote, setQuote] = React.useState(null)
       const [quoteBusy, setQuoteBusy] = React.useState(false)
       const [submitting, setSubmitting] = React.useState(false)
       const [error, setError] = React.useState(null)
-      const searchTimer = React.useRef(null)
+      const [cashHint, setCashHint] = React.useState(null)
+      const [fetchedName, setFetchedName] = React.useState(init.name || '')
 
-      // debounce search
-      React.useEffect(() => {
-        window.clearTimeout(searchTimer.current)
-        if (query.trim() === '') { setResults([]); return undefined }
-        setSearching(true)
-        searchTimer.current = window.setTimeout(() => {
-          request('search', { query: query.trim() }, { timeoutMs: 15000 })
-            .then((v) => { setResults(Array.isArray(v?.items) ? v.items : []) })
-            .catch(() => setResults([]))
-            .finally(() => setSearching(false))
-        }, 250)
-        return () => window.clearTimeout(searchTimer.current)
-      }, [query])
-
-      const pick = (item) => {
-        setPicked(item)
-        setError(null)
-        setForm((f) => ({ ...f, cost_price: item.price ? String(item.price) : f.cost_price, stop_loss: item.price ? (item.price * 0.93).toFixed(2) : f.stop_loss, take_profit: item.price ? (item.price * 1.08).toFixed(2) : f.take_profit }))
-        setQuoteBusy(true)
-        request('quote', { code: item.code }, { timeoutMs: 20000 })
-          .then((q) => setQuote(q))
-          .catch(() => setQuote(null))
+      // Fetch live quote + indicators for the picked code so the user can fill cost by hand.
+      const loadQuote = React.useCallback((code) => {
+        setQuoteBusy(true); setQuote(null); setCashHint(null)
+        request('quote', { code }, { timeoutMs: 20000 })
+          .then((q) => {
+            setQuote(q)
+            if (q?.ok && q.name) setFetchedName((prev) => prev || q.name)
+            if (q?.ok && q.price) {
+              // Only fill cost if it is still empty and no preset cost was given.
+              setForm((f) => (f.cost_price === '' ? { ...f, cost_price: String(q.price) } : f))
+            }
+          })
+          .catch((e) => setQuote({ ok: false, quote_error: e?.message ?? String(e) }))
           .finally(() => setQuoteBusy(false))
-      }
+      }, [])
+      React.useEffect(() => { if (picked?.code) loadQuote(picked.code) }, [picked?.code, loadQuote])
+      // Preset note from the tracking pool (e.g. 从追踪池加入：002380 科远智慧)
+      React.useEffect(() => { if (init.note && !form.note) setForm((f) => ({ ...f, note: init.note })); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [init.note])
+
       const setField = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }))
+      const name = picked?.name && picked.name !== picked.code ? picked.name : (fetchedName || picked?.code || '')
+      const sharesNum = Number(form.shares); const costNum = Number(form.cost_price)
+      const estimate = Number.isFinite(sharesNum) && Number.isFinite(costNum) && sharesNum > 0 && costNum > 0 ? sharesNum * costNum : null
+
       const submit = async () => {
-        if (!picked) { setError('请先搜索并选择一只股票'); return }
+        // If the user typed a complete 6-digit code but did not click a dropdown row, use it directly
+        // (the backend/refresh will fill the name and live price).
+        const typedCode = query.trim()
+        const eff = picked || (/^\d{6}$/.test(typedCode) && !editing ? { code: typedCode, name: '', price: 0 } : null)
+        if (!eff || !/^\d{6}$/.test(eff.code)) { setError('请先搜索并选择一只股票（6 位代码）'); return }
+        if (form.shares.trim() === '' || !Number.isInteger(sharesNum) || sharesNum <= 0) { setError('股数必须是正整数'); return }
+        if (form.cost_price.trim() === '' || !Number.isFinite(costNum) || !(costNum > 0)) { setError('成本价必须大于 0'); return }
+        for (const [k, label] of [['stop_loss', '止损价'], ['take_profit', '止盈价']]) {
+          if (String(form[k]).trim() !== '' && !(Number(form[k]) > 0)) { setError(`${label}必须大于 0，或留空`); return }
+        }
         setSubmitting(true); setError(null)
         try {
-          const value = await request('manual/add', { code: picked.code, name: picked.name, shares: Number(form.shares), cost_price: Number(form.cost_price), stop_loss: form.stop_loss === '' ? undefined : Number(form.stop_loss), take_profit: form.take_profit === '' ? undefined : Number(form.take_profit), note: form.note }, { timeoutMs: 30000 })
-          onAdded(value)
+          let value
+          if (editing) {
+            value = await request('real/update', { id: init.id, code: eff.code, shares: sharesNum, cost_price: costNum, stop_loss: String(form.stop_loss).trim() === '' ? null : Number(form.stop_loss), take_profit: String(form.take_profit).trim() === '' ? null : Number(form.take_profit), note: form.note }, { timeoutMs: 20000 })
+          } else {
+            value = await request('real/add', { code: eff.code, name: name && name !== eff.code ? name : (eff.name || ''), shares: sharesNum, cost_price: costNum, stop_loss: String(form.stop_loss).trim() === '' ? undefined : Number(form.stop_loss), take_profit: String(form.take_profit).trim() === '' ? undefined : Number(form.take_profit), note: form.note, source: init.source || 'manual', plan_id: init.plan_id }, { timeoutMs: 20000 })
+            // Newly added: try to pull live price right away (non-fatal).
+            try { const r = await request('real/refresh', {}, { timeoutMs: 45000 }); if (r?.portfolio) value = { ...value, portfolio: r.portfolio, refresh: r } } catch { /* keep cost as price */ }
+          }
+          onSaved(value)
         } catch (e) {
           setError(e?.message ?? String(e))
         } finally {
           setSubmitting(false)
         }
       }
-      const inputStyle = { background: C.bg, color: C.text, border: `1px solid ${C.border}`, borderRadius: 5, padding: '5px 8px', fontSize: 12, width: '100%', boxSizing: 'border-box', outline: 'none' }
-      const labelStyle = { fontSize: 11, color: C.dim, marginBottom: 3, display: 'block' }
-      return h('div', { role: 'dialog', 'aria-modal': 'true', 'aria-label': '手动添加持仓', onClick: onCancel, style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.62)', zIndex: 50, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 } }, [
-        h('div', { key: 'dlg', onClick: (e) => e.stopPropagation(), style: { width: 460, maxWidth: '100%', maxHeight: '88vh', overflow: 'auto', background: C.panel, border: `1px solid ${C.borderStrong}`, borderRadius: 10, boxShadow: '0 20px 60px rgba(0,0,0,0.6)', display: 'flex', flexDirection: 'column' } }, [
-          h('div', { key: 'hd', style: { display: 'flex', alignItems: 'center', gap: 8, padding: '11px 14px', borderBottom: `1px solid ${C.border}`, background: C.bg2 } }, [
-            h('span', { key: 't', style: { fontSize: 14, fontWeight: 700 } }, '手动添加持仓'),
-            h('span', { key: 'h', style: { fontSize: 11, color: C.faint } }, '记入模拟持仓追踪池（按成本价从模拟现金扣款）'),
-            h('button', { key: 'x', type: 'button', onClick: onCancel, 'aria-label': '关闭', style: { marginLeft: 'auto', border: 'none', background: 'transparent', color: C.dim, fontSize: 18, cursor: 'pointer', lineHeight: 1 } }, '×'),
+
+      return h(DialogFrame, {
+        title: editing ? `编辑真实持仓 · ${init.name || init.code}` : '添加真实持仓', subtitle: editing ? '修正股数 / 成本 / 止损止盈，不改动现金' : '记入真实台账（不扣减现金，不做模拟成交）', onClose: onCancel,
+        footer: [h(Btn, { key: 'cancel', onClick: onCancel }, '取消'), h(Btn, { key: 'ok', variant: 'primary', disabled: submitting || !(picked || (!editing && /^\d{6}$/.test(query.trim()))), onClick: submit, title: '确认添加/保存' }, submitting ? '保存中…' : (editing ? '保存修改' : '确认添加'))],
+      }, [
+        editing ? null : h(StockPicker, { key: 'picker', picked, query, setQuery, onPick: (item) => {
+          setPicked(item); setError(null); setFetchedName(item?.name || '')
+        } }),
+        picked ? h('div', { key: 'quote', style: { padding: '7px 10px', background: C.bg2, border: `1px solid ${C.border}`, borderRadius: 6, fontSize: 12, lineHeight: 1.7 } }, quoteBusy ? '正在拉取实时行情与均线指标…' : quote?.ok ? [
+          h('div', { key: 'row', style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } }, [
+            h('span', { key: 'c', style: { fontFamily: MONO, color: C.accent, fontWeight: 700 } }, picked.code),
+            h('span', { key: 'n', style: { fontWeight: 600, color: C.text } }, quote.name || name),
+            h('span', { key: 'p', style: { fontFamily: MONO, color: C.text } }, `现价 ${fixed(quote.price)} `), h('span', { key: 'ch', style: { fontFamily: MONO, color: toneOf(quote.change_pct) } }, pct(quote.change_pct)),
+            h('span', { key: 'src', style: { marginLeft: 'auto', fontSize: 11, color: C.faint } }, `行情来源 ${quote.source || '—'}`),
           ]),
-          h('div', { key: 'body', style: { padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: 10 } }, [
-            h('div', { key: 'search' }, [
-              h('label', { key: 'l', style: labelStyle }, '搜索股票（代码 / 名称）'),
-              h('input', { key: 'i', autoFocus: true, value: query, onChange: (e) => setQuery(e.target.value), placeholder: '如 002268、电科网安、平安银行', style: inputStyle }),
-              searching ? h('div', { key: 's', style: { fontSize: 11, color: C.dim, marginTop: 4 } }, '搜索中…') : null,
-              results.length > 0 && !picked ? h('div', { key: 'res', style: { marginTop: 4, border: `1px solid ${C.border}`, borderRadius: 6, maxHeight: 190, overflow: 'auto', background: C.bg2 } }, results.map((r) => h('button', { key: r.code, type: 'button', onClick: () => pick(r), style: { display: 'flex', alignItems: 'center', gap: 8, width: '100%', border: 'none', background: 'transparent', color: C.text, padding: '6px 9px', cursor: 'pointer', fontSize: 12, textAlign: 'left', borderBottom: `1px solid ${C.border}` } }, [
-                h('span', { key: 'c', style: { fontFamily: MONO, color: C.accent, width: 58 } }, r.code), h('span', { key: 'n', style: { flex: 1 } }, r.name),
-                h('span', { key: 'p', style: { fontFamily: MONO, color: C.text } }, fixed(r.price)), h('span', { key: 'ch', style: { fontFamily: MONO, color: toneOf(r.change_pct), width: 58, textAlign: 'right' } }, pct(r.change_pct)),
-              ]))) : null,
-              picked ? h('div', { key: 'picked', style: { marginTop: 6, display: 'flex', alignItems: 'center', gap: 8, padding: '6px 9px', background: C.accentSoft, border: `1px solid ${C.accentDim}`, borderRadius: 6, fontSize: 12 } }, [
-                h('span', { key: 'c', style: { fontFamily: MONO, color: C.accent, fontWeight: 700 } }, picked.code), h('span', { key: 'n', style: { fontWeight: 600 } }, picked.name),
-                h('span', { key: 'q', style: { marginLeft: 'auto', fontFamily: MONO, color: C.text } }, quoteBusy ? '取行情…' : (quote?.ok ? `现价 ${fixed(quote.price)}（${pct(quote.change_pct)}）` : '—')),
-                h('button', { key: 're', type: 'button', onClick: () => { setPicked(null); setQuote(null) }, style: { border: 'none', background: 'transparent', color: C.dim, cursor: 'pointer', fontSize: 11 } }, '重选'),
-              ]) : null,
-              quote?.indicators ? h('div', { key: 'ind', style: { marginTop: 6, fontSize: 11, color: C.dim, fontFamily: MONO, lineHeight: 1.7 } }, `MA5 ${fixed(quote.indicators.ma5)} · MA10 ${fixed(quote.indicators.ma10)} · MA20 ${fixed(quote.indicators.ma20)} · ATR ${fixed(quote.indicators.atr)} (${fixed(quote.indicators.atr_pct)}%) · 20日高/低 ${fixed(quote.indicators.high_20)}/${fixed(quote.indicators.low_20)}`) : null,
-            ]),
-            h('div', { key: 'grid', style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 } }, [
-              h('div', { key: 'sh' }, [h('label', { key: 'l', style: labelStyle }, '股数（100 股整数倍）'), h('input', { key: 'i', type: 'number', step: 100, min: 100, value: form.shares, onChange: setField('shares'), style: inputStyle })]),
-              h('div', { key: 'cost' }, [h('label', { key: 'l', style: labelStyle }, '成本价（元）'), h('input', { key: 'i', type: 'number', step: '0.001', value: form.cost_price, onChange: setField('cost_price'), style: inputStyle })]),
-              h('div', { key: 'sl' }, [h('label', { key: 'l', style: labelStyle }, '止损价（留空 = 成本×0.95）'), h('input', { key: 'i', type: 'number', step: '0.01', value: form.stop_loss, onChange: setField('stop_loss'), style: inputStyle })]),
-              h('div', { key: 'tp' }, [h('label', { key: 'l', style: labelStyle }, '止盈价（留空 = 成本×1.08）'), h('input', { key: 'i', type: 'number', step: '0.01', value: form.take_profit, onChange: setField('take_profit'), style: inputStyle })]),
-            ]),
-            h('div', { key: 'note' }, [h('label', { key: 'l', style: labelStyle }, '备注（可选）'), h('input', { key: 'i', value: form.note, onChange: setField('note'), placeholder: '例如：盘前计划 / 手动补录', style: inputStyle })]),
-            error ? h('div', { key: 'err', style: { fontSize: 12, color: C.up, background: 'rgba(248,113,113,0.08)', border: '1px solid rgba(248,113,113,0.3)', borderRadius: 6, padding: '6px 9px' } }, error) : null,
-            h('div', { key: 'hint', style: { fontSize: 11, color: C.faint, lineHeight: 1.6 } }, '同一代码已有持仓时自动合并加仓（加权平均成本、累加股数）；按成本价×股数+佣金/过户费从模拟现金扣款。提交后可在持仓列表点击该股查看「建仓/加仓/做T/减仓/清仓」建议。'),
-          ]),
-          h('div', { key: 'ft', style: { display: 'flex', justifyContent: 'flex-end', gap: 8, padding: '10px 14px', borderTop: `1px solid ${C.border}`, background: C.bg2 } }, [
-            h(Btn, { key: 'cancel', onClick: onCancel }, '取消'),
-            h(Btn, { key: 'ok', variant: 'primary', disabled: submitting || !picked, onClick: submit }, submitting ? '写入中…' : '确认添加'),
-          ]),
+          quote.indicators ? h('div', { key: 'ind', style: { marginTop: 4, fontSize: 11, color: C.dim, fontFamily: MONO } }, `MA5 ${fixed(quote.indicators.ma5)} · MA10 ${fixed(quote.indicators.ma10)} · MA20 ${fixed(quote.indicators.ma20)} · ATR ${fixed(quote.indicators.atr)} (${fixed(quote.indicators.atr_pct)}%) · 20日高/低 ${fixed(quote.indicators.high_20)}/${fixed(quote.indicators.low_20)} · 日K ${quote.indicators.kline_date || '—'}`) : null,
+          !editing ? h('div', { key: 'fill', style: { marginTop: 5, display: 'flex', gap: 6, flexWrap: 'wrap' } }, [
+            h('button', { key: 'f1', type: 'button', onClick: () => setForm((f) => ({ ...f, cost_price: String(quote.price), stop_loss: (quote.price * 0.93).toFixed(2), take_profit: (quote.price * 1.08).toFixed(2) })), style: { border: `1px solid ${C.accentDim}`, background: C.accentSoft, color: C.accent, borderRadius: 4, fontSize: 11, padding: '2px 7px', cursor: 'pointer' } }, '按现价填入成本 · 止损-7% · 止盈+8%'),
+            quote.indicators?.ma20 ? h('button', { key: 'f2', type: 'button', onClick: () => setForm((f) => ({ ...f, cost_price: String(fixed(quote.indicators.ma20, 3)) })), style: { border: `1px solid ${C.border}`, background: C.bg2, color: C.dim, borderRadius: 4, fontSize: 11, padding: '2px 7px', cursor: 'pointer' } }, `用 MA20 ${fixed(quote.indicators.ma20)} 作成本`) : null,
+          ]) : null,
+        ] : quote ? h('span', { key: 'fail', style: { color: C.warn } }, `实时行情暂不可用（${quote?.quote_error || '未知原因'}）；可直接手填成本价，稍后再点「刷新行情」`) : '—') : null,
+        h('div', { key: 'grid', style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 } }, [
+          h(Field, { key: 'shares', label: '股数（正整数）', type: 'text', inputMode: 'numeric', value: form.shares, onChange: setField('shares'), hint: '可填任意正整数，例如 100、200、500' }),
+          h(Field, { key: 'cost', label: '成本价（元 / 股）', type: 'text', inputMode: 'decimal', value: form.cost_price, onChange: setField('cost_price'), hint: editing ? '修改成本只影响本行盈亏计算' : '留空会按实时现价预填' }),
+          h(Field, { key: 'sl', label: '止损价（元，可选）', type: 'text', inputMode: 'decimal', value: form.stop_loss, onChange: setField('stop_loss'), hint: '留空 = 不设止损提醒，建议按纪律填写' }),
+          h(Field, { key: 'tp', label: '止盈价（元，可选）', type: 'text', inputMode: 'decimal', value: form.take_profit, onChange: setField('take_profit'), hint: '留空 = 不设止盈提醒' }),
         ]),
+        h(Field, { key: 'note', label: '备注（可选）', value: form.note, onChange: setField('note'), placeholder: '例如：从追踪池加入 / 实盘补录 / 波段仓' }),
+        estimate !== null ? h('div', { key: 'est', style: { fontSize: 11.5, color: C.dim, display: 'flex', gap: 14, flexWrap: 'wrap' } }, [
+          h('span', { key: 'a' }, `持仓成本 ${money(estimate)} 元`),
+          quote?.ok && quote.price ? h('span', { key: 'b' }, `按现价 ${fixed(quote.price)} 计市值 ${money(quote.price * sharesNum)} 元`) : null,
+        ]) : null,
+        error ? h('div', { key: 'err', style: { fontSize: 12, color: C.up, background: 'rgba(248,113,113,0.08)', border: '1px solid rgba(248,113,113,0.3)', borderRadius: 6, padding: '6px 9px', whiteSpace: 'pre-wrap' } }, error) : null,
+        h('div', { key: 'hint', style: { fontSize: 11, color: C.faint, lineHeight: 1.65 } }, editing ? '只修改本行记录的股数、成本、止损/止盈或备注；不会影响现金，也不会产生模拟成交。' : '同一代码已有真实持仓时自动合并加仓（按加权平均成本、累加股数）；这里只记录你的真实仓位，不会扣减现金或产生模拟成交。添加后会立刻尝试刷新实时现价。'),
+      ])
+    }
+
+    /** Dialog: set available cash of the real account. */
+    function CashDialog(props) {
+      const { current, onCancel, onSaved } = props
+      const [value, setValue] = React.useState(String(current ?? ''))
+      const [submitting, setSubmitting] = React.useState(false)
+      const [error, setError] = React.useState(null)
+      const submit = async () => {
+        const n = Number(value)
+        if (value.trim() === '' || !Number.isFinite(n) || n < 0) { setError('请输入不小于 0 的现金金额'); return }
+        setSubmitting(true); setError(null)
+        try {
+          const r = await request('real/cash', { cash: n }, { timeoutMs: 15000 })
+          onSaved(r)
+        } catch (e) { setError(e?.message ?? String(e)) } finally { setSubmitting(false) }
+      }
+      return h(DialogFrame, {
+        title: '设置可用现金', subtitle: '手动维护真实账户的现金余额', onClose: onCancel, width: 420,
+        footer: [h(Btn, { key: 'cancel', onClick: onCancel }, '取消'), h(Btn, { key: 'ok', variant: 'primary', disabled: submitting, onClick: submit }, submitting ? '保存中…' : '保存现金')],
+      }, [
+        h(Field, { key: 'cash', label: '可用现金（元）', type: 'text', inputMode: 'decimal', autoFocus: true, value, onChange: (e) => setValue(e.target.value), hint: '只保存你填写的现金余额，不会根据持仓自动扣款或回款。' }),
+        error ? h('div', { key: 'err', style: { fontSize: 12, color: C.up, background: 'rgba(248,113,113,0.08)', border: '1px solid rgba(248,113,113,0.3)', borderRadius: 6, padding: '6px 9px' } }, error) : null,
+      ])
+    }
+
+    /** Dialog: pick one stock from the tracking pool (模拟持仓追踪池 / 交易计划) to add to the real portfolio. */
+    function PoolPickDialog(props) {
+      const { items, existingCodes, onCancel, onPick } = props
+      const [filter, setFilter] = React.useState('')
+      const f = filter.trim().toLowerCase()
+      const list = items.filter((x) => !f || String(x.code).includes(f) || String(x.name || '').toLowerCase().includes(f))
+      const inputStyle = { ...fieldInput, fontFamily: FONT }
+      return h(DialogFrame, { title: '从追踪池加入真实持仓', subtitle: `共 ${items.length} 只 · 已在真实持仓中的会标记`, onClose: onCancel, width: 620 }, [
+        h('input', { key: 'f', autoFocus: true, value: filter, onChange: (e) => setFilter(e.target.value), placeholder: '按代码 / 名称过滤…', style: inputStyle }),
+        items.length === 0 ? h('div', { key: 'e', style: { fontSize: 12, color: C.dim, padding: '8px 0' } }, '追踪池为空。可先运行「今日选股」或「盘后追踪」生成追踪标的。')
+          : list.length === 0 ? h('div', { key: 'nf', style: { fontSize: 12, color: C.dim, padding: '8px 0' } }, '没有匹配的标的。')
+            : h('div', { key: 'list', style: { border: `1px solid ${C.border}`, borderRadius: 6, overflow: 'auto', maxHeight: '48vh', background: C.bg2 } }, list.map((x) => {
+              const held = existingCodes.has(x.code)
+              return h('button', { key: `${x.kind}:${x.code}`, type: 'button', onClick: () => onPick(x), style: { display: 'grid', gridTemplateColumns: '64px 96px 1fr 90px 100px', alignItems: 'center', gap: 8, width: '100%', border: 'none', borderBottom: `1px solid ${C.border}`, background: 'transparent', color: C.text, padding: '7px 10px', cursor: 'pointer', fontSize: 12, textAlign: 'left' } }, [
+                h('span', { key: 'c', style: { fontFamily: MONO, color: C.accent, fontWeight: 600 } }, x.code),
+                h('span', { key: 'n', style: { fontWeight: 600 } }, x.name),
+                h('span', { key: 's', style: { fontSize: 11, color: C.dim } }, x.label),
+                h('span', { key: 'p', style: { fontFamily: MONO, color: C.text, textAlign: 'right' } }, x.price ? fixed(x.price) : '—'),
+                h('span', { key: 'h', style: { fontSize: 11, color: held ? C.warn : C.faint, textAlign: 'right' } }, held ? '已持有·可加仓' : '点击加入 →'),
+              ])
+            })),
       ])
     }
 
@@ -1108,23 +1263,113 @@ window.__ModuleLoader__.load({
       ])
     }
 
+
+    /** Smart stop-loss / take-profit recommendation panel for real holdings. */
+    function SmartLevelsPanel(props) {
+      const { levels, onRetry, onAdopt, adopting, onClose, positions } = props
+      if (!levels || levels.status === 'idle') return null
+      const byCode = {}
+      for (const p of positions ?? []) byCode[p.code] = p
+      if (levels.status === 'loading') return h(Panel, { key: 'levels' }, [
+        h('div', { key: 't', style: { fontSize: 13, fontWeight: 700, marginBottom: 6 } }, '智能止损止盈建议 · 正在分析实时行情与日K指标…'),
+        h(Skeleton, { key: 's', rows: 5 }),
+      ])
+      if (levels.status === 'error') return h(Panel, { key: 'levels' }, [
+        h('div', { key: 't', style: { fontSize: 13, fontWeight: 700, marginBottom: 6 } }, '智能止损止盈建议'),
+        h(Notice, { key: 'e', error: true, title: '智能分析失败', body: levels.error ?? '未知错误', onRetry }),
+      ])
+      const items = Array.isArray(levels.data?.items) ? levels.data.items : []
+      const tile = (k, label, val, color, sub, anchor) => h('div', { key: k, style: { background: C.bg2, border: `1px solid ${C.border}`, borderRadius: 6, padding: '8px 10px', minWidth: 0 } }, [
+        h('div', { key: 'l', style: { fontSize: 11, color: C.dim, display: 'flex', alignItems: 'center', gap: 6 } }, [h('span', { key: 't' }, label), sub ? h('span', { key: 's', style: { fontSize: 10.5, color: C.faint, fontFamily: MONO } }, sub) : null]),
+        h('div', { key: 'v', style: { fontSize: 19, fontWeight: 700, fontFamily: MONO, color: color ?? C.text, marginTop: 2, whiteSpace: 'nowrap' } }, val),
+        anchor ? h('div', { key: 'a', style: { fontSize: 10.5, color: C.faint, marginTop: 3, lineHeight: 1.5 } }, anchor) : null,
+      ])
+      return h(Panel, { key: 'levels' }, [
+        h('div', { key: 'hd', style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8, flexWrap: 'wrap' } }, [
+          h('span', { key: 't', style: { fontSize: 13, fontWeight: 700, color: C.accent } }, '✦ 智能止损止盈建议'),
+          h(Badge, { key: 'b', color: C.accent }, `真实持仓 ${items.length} 只`),
+          h('span', { key: 'h', style: { fontSize: 11, color: C.faint } }, `规则引擎：趋势阶段 + 浮盈档位 + 均线/成本移动止损 + 前高/ATR 压力位 + 分批减仓 · 生成于 ${String(levels.data?.generated_at ?? '').replace('T', ' ').slice(0, 19)}`),
+          h('button', { key: 'x', type: 'button', onClick: onClose, style: { marginLeft: 'auto', border: `1px solid ${C.border}`, background: C.bg2, color: C.dim, borderRadius: 4, fontSize: 11, padding: '2px 8px', cursor: 'pointer' } }, '收起'),
+        ]),
+        h('div', { key: 'list', style: { display: 'flex', flexDirection: 'column', gap: 10 } }, items.map((it) => {
+          if (!it || it.ok === false) return h('div', { key: it?.code ?? Math.random(), style: { fontSize: 12, color: C.warn, padding: '6px 9px', background: 'rgba(251,191,36,0.07)', border: '1px solid rgba(251,191,36,0.25)', borderRadius: 6 } }, `${it?.name ?? ''} ${it?.code ?? ''}：${it?.error ?? '无法分析'}`)
+          const saved = byCode[it.code] ?? {}
+          const tg = Array.isArray(it.take_profit_targets) ? it.take_profit_targets : []
+          const tp1 = tg[0]?.price
+          const stageColor = it.stage === 'accelerating' ? C.warn : it.stage === 'weak' ? C.up : it.stage === 'uptrend' ? C.accent : C.dim
+          const stageLabel = { accelerating: '加速高波动', uptrend: '上升趋势', ranging: '高位震荡', neutral: '均线纠缠', weak: '趋势走弱', unknown: '数据不足' }[it.stage] ?? it.stage
+          const stopAdopted = saved.stop_loss !== null && saved.stop_loss !== undefined && Math.abs(num(saved.stop_loss) - num(it.stop_loss)) < 0.005
+          const tpAdopted = saved.take_profit !== null && saved.take_profit !== undefined && Math.abs(num(saved.take_profit) - num(tp1)) < 0.005
+          const bothAdopted = stopAdopted && tpAdopted
+          const busy = adopting === it.code
+          return h('div', { key: it.code, style: { border: `1px solid ${C.border}`, borderRadius: 8, padding: '10px 12px', background: C.panel, display: 'flex', flexDirection: 'column', gap: 8 } }, [
+            h('div', { key: 'top', style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } }, [
+              h('span', { key: 'n', style: { fontFamily: MONO, color: C.accent, fontWeight: 700, fontSize: 13 } }, it.code), h('span', { key: 'nm', style: { fontWeight: 700, fontSize: 13 } }, it.name),
+              h(Badge, { key: 'st', color: stageColor }, stageLabel),
+              h('span', { key: 'act', style: { fontSize: 12, color: C.text, fontWeight: 600 } }, it.action),
+              h('span', { key: 'px', style: { marginLeft: 'auto', fontFamily: MONO, fontSize: 12, color: C.dim } }, `现价 `, h('span', { style: { color: C.text, fontWeight: 700 } }, fixed(it.price)), it.change_pct !== null && it.change_pct !== undefined ? h('span', { style: { color: toneOf(it.change_pct), marginLeft: 4 } }, pct(it.change_pct)) : null, ` · 成本 ${fixed(it.cost_price, 3)} · ${it.shares} 股 · 浮盈 `, h('span', { style: { color: toneOf(it.pnl_pct), fontWeight: 700 } }, `${pct(it.pnl_pct)}（${it.pnl_amt >= 0 ? '+' : ''}${money(it.pnl_amt)} 元）`)),
+            ]),
+            h('div', { key: 'stage', style: { fontSize: 11.5, color: C.dim, lineHeight: 1.6 } }, it.stage_text),
+            h('div', { key: 'tiles', style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 8 } }, [
+              tile('stop', '建议止损价', fixed(it.stop_loss), C.warn, `距现价 ${fixed(it.stop_gap_pct)}%`, it.stop_anchor),
+              ...tg.map((x, i) => tile(`tp${i}`, `${x.label} · ${x.reduce_label}`, fixed(x.price), i === 0 ? C.up : C.text, `距现价 +${fixed(x.gain_pct)}% · 较成本 +${fixed(x.gain_from_cost_pct)}%`, x.anchor)),
+              tile('rr', '盈亏比（至第一 / 第二目标）', `${fixed(it.risk_reward_ratio)} / ${fixed(it.risk_reward_to_tp2)}`, C.text, '风险 = 现价 − 建议止损', null),
+              tile('lock', '止损触发时锁定利润', `${it.locked_profit_at_stop >= 0 ? '+' : ''}${money(it.locked_profit_at_stop)} 元`, toneOf(it.locked_profit_at_stop), `最大回撤（现价→止损）${money(it.max_loss_amount)} 元`, `较成本 ${fixed(it.stop_gap_from_cost_pct)}%`),
+            ]),
+            h('div', { key: 'why', style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 10 } }, [
+              h('div', { key: 'r', style: { display: 'flex', flexDirection: 'column', gap: 3 } }, [
+                h('div', { key: 't', style: { fontSize: 11.5, fontWeight: 700, color: C.accent } }, '依据'),
+                ...(it.reasons ?? []).map((x, i) => h('div', { key: i, style: { fontSize: 11.5, color: C.text, lineHeight: 1.6, paddingLeft: 8, borderLeft: `2px solid ${C.accentDim}` } }, x)),
+              ]),
+              h('div', { key: 'k', style: { display: 'flex', flexDirection: 'column', gap: 3 } }, [
+                h('div', { key: 't', style: { fontSize: 11.5, fontWeight: 700, color: C.warn } }, '风险提示'),
+                ...(it.risks ?? []).map((x, i) => h('div', { key: i, style: { fontSize: 11.5, color: C.dim, lineHeight: 1.6, paddingLeft: 8, borderLeft: '2px solid rgba(251,191,36,0.45)' } }, x)),
+              ]),
+            ]),
+            it.kline_warning ? h('div', { key: 'kw', style: { fontSize: 11.5, color: C.warn } }, `⚠ ${it.kline_warning}`) : null,
+            h('div', { key: 'ft', style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', borderTop: `1px solid ${C.border}`, paddingTop: 8 } }, [
+              h('span', { key: 'cur', style: { fontSize: 11, color: C.faint } }, `台账当前：止损 ${saved.stop_loss ? fixed(saved.stop_loss) : '未设'} · 止盈 ${saved.take_profit ? fixed(saved.take_profit) : '未设'}`),
+              bothAdopted ? h(Badge, { key: 'ok', color: C.accent }, '✓ 已采纳到台账') : null,
+              h('div', { key: 'sp', style: { flex: 1 } }),
+              h(Btn, { key: 's', disabled: busy || stopAdopted, onClick: () => onAdopt(it, 'stop'), title: '只把建议止损价写入台账' }, stopAdopted ? '止损已采纳' : '仅采纳止损'),
+              h(Btn, { key: 't', disabled: busy || tpAdopted, onClick: () => onAdopt(it, 'take'), title: '只把第一目标价写入台账止盈价' }, tpAdopted ? '止盈已采纳' : '仅采纳第一目标'),
+              h(Btn, { key: 'b', variant: 'primary', disabled: busy, onClick: () => onAdopt(it, 'both'), title: '把建议止损价与第一目标价写入台账（不自动下单）' }, busy ? '写入中…' : bothAdopted ? '重新写入台账' : `采纳建议：止损 ${fixed(it.stop_loss)} + 止盈 ${fixed(tp1)}`),
+            ]),
+          ])
+        })),
+        h('div', { key: 'note', style: { fontSize: 11, color: C.faint, lineHeight: 1.65, marginTop: 8 } }, '口径：止损取「趋势阶段 + 浮盈档位」的结构位（浮盈≥25% 跟随 MA5/MA10 移动止盈，≥10% 用 max(成本, MA10)，≥5% 上移到成本线，不足 5% 用平台下沿/2×ATR/成本×0.93 中较紧者），并约束在现价下方 3%–12%；三档止盈锚定 5/10/20 日高点与 ATR 倍数（1.5×/2.5×/4–5×），按 30%/40%/30% 分批减仓。以上为规则化研究参考，不构成投资建议，不自动下单；「采纳」仅写入本机真实持仓台账的止损价/止盈价字段。'),
+      ])
+    }
+
+    /** Real portfolio view: real holdings + cash + tracking pool + real-position advice. */
     function PositionsView(props) {
       const { t, dash, onRunTrack, busy, onNav, onReload } = props
       const acct = dash?.account ?? {}
       const positions = Array.isArray(dash?.positions) ? dash.positions : []
-      const myPositions = Array.isArray(dash?.my_positions) ? dash.my_positions : []
-      const manualPositions = Array.isArray(dash?.manual_positions) ? dash.manual_positions : []
-      const trades = Array.isArray(dash?.trades) ? dash.trades : []
+      const real = dash?.real_portfolio ?? null
+      const myPositions = Array.isArray(real?.positions) ? real.positions : (Array.isArray(dash?.my_positions) ? dash.my_positions : [])
       const events = Array.isArray(dash?.events) ? dash.events : []
-      const curve = Array.isArray(dash?.equity_curve) ? dash.equity_curve : []
-      const myPnl = myPositions.reduce((s, p) => s + (num(p.pnl) ?? 0), 0)
-      const myMv = myPositions.reduce((s, p) => s + (num(p.market_value) ?? 0), 0)
-      const manualPnl = manualPositions.reduce((s, p) => s + (num(p.pnl) ?? 0), 0)
       const [showAdd, setShowAdd] = React.useState(false)
+      const [addPreset, setAddPreset] = React.useState(null)
+      const [editing, setEditing] = React.useState(null)
+      const [showCash, setShowCash] = React.useState(false)
+      const [showPool, setShowPool] = React.useState(false)
       const [notice, setNotice] = React.useState(null)
-      const [selected, setSelected] = React.useState(null) // {code, plan_id?, kind, name, cost?, shares?, stop?}
+      const [refreshing, setRefreshing] = React.useState(false)
+      const [confirmDelete, setConfirmDelete] = React.useState(null)
+      const [levels, setLevels] = React.useState({ status: 'idle', data: null, error: null })
+      const [adopting, setAdopting] = React.useState(null)
+      const [selected, setSelected] = React.useState(null) // {key, code, kind, name, cost?, shares?, stop?}
       const [advice, setAdvice] = React.useState({ status: 'idle', data: null, error: null })
       const advSeq = React.useRef(0)
+      const say = (tone, text) => setNotice({ tone, text })
+
+      // When the dashboard reloads, refresh the selected row's advice with the new cost/shares.
+      // Reset a selection that points to a deleted real position.
+      React.useEffect(() => {
+        if (selected?.kind === 'ledger' && !myPositions.some((p) => p.code === selected.code)) { setSelected(null); setAdvice({ status: 'idle', data: null, error: null }) }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, [dash?.real_portfolio?.updated_at])
 
       const runAdvice = React.useCallback((sel) => {
         const ticket = ++advSeq.current
@@ -1135,140 +1380,484 @@ window.__ModuleLoader__.load({
           .catch((e) => { if (ticket === advSeq.current) setAdvice({ status: 'error', data: null, error: e?.message ?? String(e) }) })
       }, [])
       const pick = (sel) => { if (selected && selected.key === sel.key) { setSelected(null); setAdvice({ status: 'idle', data: null, error: null }) } else runAdvice(sel) }
-      const removeManual = async (planId) => {
+      const realSel = (p) => ({ key: `ledger:${p.code}`, code: p.code, plan_id: p.id, kind: 'ledger', name: p.name, cost: p.cost_price, shares: p.shares, stop: p.stop_loss })
+
+      const runSmartLevels = async () => {
+        setLevels({ status: 'loading', data: null, error: null }); setNotice(null)
         try {
-          await request('manual/remove', { plan_id: planId }, { timeoutMs: 20000 })
-          setNotice({ tone: 'ok', text: '已删除该手动持仓（按最新价退回模拟现金）' })
-          if (selected?.plan_id === planId) { setSelected(null); setAdvice({ status: 'idle', data: null, error: null }) }
-          onReload?.()
-        } catch (e) { setNotice({ tone: 'error', text: e?.message ?? String(e) }) }
+          const r = await request('real/levels', {}, { timeoutMs: 90000 })
+          setLevels({ status: 'ready', data: r, error: null })
+          const n = Array.isArray(r?.items) ? r.items.filter((x) => x && x.ok !== false).length : 0
+          if (n === 0) say('warn', '未能生成建议：请检查行情与日K数据源是否可用')
+        } catch (e) { setLevels({ status: 'error', data: null, error: e?.message ?? String(e) }) }
       }
+      /** Write the recommended stop-loss / first target into the real ledger (no simulated trades, no cash change). */
+      const adoptLevels = async (item, which) => {
+        if (!item?.code) return
+        setAdopting(item.code); setNotice(null)
+        try {
+          const tp1 = item.take_profit_targets?.[0]?.price
+          const body = { code: item.code }
+          if (which === 'stop' || which === 'both') body.stop_loss = item.stop_loss
+          if (which === 'take' || which === 'both') body.take_profit = tp1
+          await request('real/update', body, { timeoutMs: 15000 })
+          await onReload?.()
+          const parts = []
+          if (body.stop_loss !== undefined) parts.push(`止损 ${fixed(body.stop_loss)}`)
+          if (body.take_profit !== undefined) parts.push(`止盈 ${fixed(body.take_profit)}`)
+          say('ok', `已采纳 ${item.name || ''} ${item.code} 的建议：${parts.join('、')} 已写入真实持仓台账（仅记录价位，不自动下单）`)
+          if (selected?.kind === 'ledger' && selected.code === item.code) { const fresh = { ...selected, stop: body.stop_loss ?? selected.stop }; runAdvice(fresh) }
+        } catch (e) { say('error', `采纳失败：${e?.message ?? String(e)}`) } finally { setAdopting(null) }
+      }
+
+      // Drop the smart-levels panel if the last real position is removed.
+      React.useEffect(() => {
+        if (levels.status === 'ready' && myPositions.length === 0) setLevels({ status: 'idle', data: null, error: null })
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, [dash?.real_portfolio?.updated_at])
+
+      const refreshQuotes = async () => {
+        setRefreshing(true); setNotice(null)
+        try {
+          const r = await request('real/refresh', {}, { timeoutMs: 45000 })
+          const pf = r?.portfolio ?? {}
+          const failed = r?.failed ?? []
+          const updated = r?.updated ?? []
+          if (failed.length > 0 && updated.length === 0) say('warn', `行情刷新失败：${r?.quote_error || '实时行情源暂不可用'}（${failed.join('、')}），已保留上次价格`)
+          else if (failed.length > 0) say('warn', `已更新 ${updated.length} 只；${failed.join('、')} 暂未取到最新行情，保留上次价格`)
+          else say('ok', `行情已更新：${updated.length} 只（现价/浮盈已按最新行情重算）`)
+          if (pf.positions) { /* dashboard reload below carries the new state */ }
+          await onReload?.()
+          // Keep the smart-levels panel in sync: refresh its quote/pnl with the new prices.
+          if (levels.status === 'ready') { try { const lv = await request('real/levels', {}, { timeoutMs: 90000 }); setLevels({ status: 'ready', data: lv, error: null }) } catch { /* keep old panel */ } }
+          if (selected?.kind === 'ledger') { const fresh = pf.positions?.find((x) => x.code === selected.code); if (fresh) runAdvice(realSel(fresh)) }
+        } catch (e) { say('error', `行情刷新失败：${e?.message ?? String(e)}`) } finally { setRefreshing(false) }
+      }
+
+      // Tracking pool: sort by status (持仓中 → 待触发 → 观察中 → 已清仓), then by code;
+      // each status gets its own colour (cyan / amber / violet / grey) on the badge and the row's left edge.
+      const POOL_STATUS_META = {
+        holding: { order: 0, color: C.accent, bg: 'rgba(34,211,238,0.10)' },
+        watching: { order: 1, color: C.warn, bg: 'rgba(251,191,36,0.10)' },
+        observing: { order: 2, color: '#a78bfa', bg: 'rgba(167,139,250,0.10)' },
+        closed: { order: 3, color: C.faint, bg: 'rgba(85,97,112,0.10)' },
+      }
+      const poolMeta = (st) => POOL_STATUS_META[st] ?? { order: 9, color: C.dim, bg: 'rgba(139,152,168,0.08)' }
+      const poolSorted = [...positions].sort((a, b) => {
+        const d = poolMeta(a.status).order - poolMeta(b.status).order
+        return d !== 0 ? d : String(a.code).localeCompare(String(b.code))
+      })
+
+      // Build the tracking-pool candidates: real held codes excluded from "add from pool" only by marking; paper tracking positions come first, then other plans.
+      const realCodes = new Set(myPositions.map((p) => p.code))
+      const planByCode = {}
+      for (const p of Array.isArray(dash?.plans) ? dash.plans : []) { if (!planByCode[p.code]) planByCode[p.code] = p }
+      const poolItems = []
+      const seenPool = new Set()
+      for (const p of positions) {
+        const code = p.code
+        if (seenPool.has(code)) continue
+        seenPool.add(code)
+        const st = p.state ?? {}
+        const last = num(st.last_price) ?? num(p.avg_cost) ?? num(planByCode[code]?.current_price) ?? num(planByCode[code]?.entry_trigger_price) ?? 0
+        const label = p.status === 'holding' ? '模拟持仓中' : p.status === 'watching' ? '待触发计划' : p.status === 'closed' ? '已清仓计划' : '观察计划'
+        poolItems.push({ code, name: p.name || planByCode[code]?.name || '', price: last, label, kind: 'pool', status: p.status, plan_id: p.plan_id, trigger: p.entry_trigger_price, stop: p.stop_loss_price, avg_cost: p.avg_cost, shares: p.remaining_shares })
+      }
+      for (const pl of Array.isArray(dash?.plans) ? dash.plans : []) {
+        if (seenPool.has(pl.code)) continue
+        seenPool.add(pl.code)
+        poolItems.push({ code: pl.code, name: pl.name, price: num(pl.current_price) ?? num(pl.entry_trigger_price) ?? 0, label: pl.actionable ? '可执行计划' : '观察计划', kind: 'plan', plan_id: pl.plan_id, trigger: pl.entry_trigger_price, stop: pl.stop_loss_price })
+      }
+      // Sort: non-closed first, then by code.
+      poolItems.sort((a, b) => (a.status === 'closed' ? 1 : 0) - (b.status === 'closed' ? 1 : 0) || String(a.code).localeCompare(String(b.code)))
+
+      const addFromPool = (item) => {
+        setShowPool(false)
+        const plan = planByCode[item.code]
+        const shares = item.shares && item.shares > 0 ? item.shares : 100
+        const cost = num(item.avg_cost) > 0 ? item.avg_cost : (num(item.trigger) || num(item.price) || '')
+        setAddPreset({ code: item.code, name: item.name, price: num(item.price) || num(cost) || 0, cost_price: cost, shares, stop_loss: num(item.stop) > 0 ? item.stop : '', take_profit: num(plan?.take_profit_targets?.[0]?.price) > 0 ? plan.take_profit_targets[0].price : '', note: `从追踪池加入（${item.label}）`, source: 'tracking_pool', plan_id: item.plan_id })
+        setShowAdd(true)
+      }
+
+      const removeReal = async (p) => {
+        try {
+          const r = await request('real/remove', { id: p.id, code: p.code }, { timeoutMs: 15000 })
+          setConfirmDelete(null)
+          say('ok', `已从真实持仓删除 ${p.name || ''} ${p.code}（仅删除记录，不影响现金与模拟账户）`)
+          if (selected?.kind === 'ledger' && selected.code === p.code) { setSelected(null); setAdvice({ status: 'idle', data: null, error: null }) }
+          onReload?.()
+        } catch (e) { say('error', `删除失败：${e?.message ?? String(e)}`) }
+      }
+
       const rowSelStyle = (key) => ({ cursor: 'pointer', background: selected?.key === key ? C.accentSoft : 'transparent' })
+      const thStyle = (right) => ({ textAlign: right ? 'right' : 'left', padding: '6px 7px', color: C.faint, fontWeight: 600, fontSize: 11, borderBottom: `1px solid ${C.borderStrong}`, whiteSpace: 'nowrap', background: C.bg2 })
+      const cash = num(real?.cash) ?? 0
+      const totalAssets = num(real?.total_assets) ?? (cash + myPositions.reduce((s, p) => s + (num(p.market_value) ?? 0), 0))
+      const mv = num(real?.market_value) ?? myPositions.reduce((s, p) => s + (num(p.market_value) ?? 0), 0)
+      const pnl = num(real?.pnl) ?? myPositions.reduce((s, p) => s + (num(p.pnl) ?? 0), 0)
+      const costValue = num(real?.cost_value) ?? myPositions.reduce((s, p) => s + (num(p.cost_value) ?? ((num(p.cost_price) ?? 0) * (num(p.shares) ?? 0))), 0)
+      const pnlPct = num(real?.pnl_pct) ?? (costValue > 0 ? (pnl / costValue) * 100 : null)
+      const posPct = totalAssets > 0 ? (mv / totalAssets) * 100 : null
+
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 } }, [
-        notice ? h('div', { key: 'notice', style: { display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: notice.tone === 'error' ? C.up : C.accent, background: notice.tone === 'error' ? 'rgba(248,113,113,0.08)' : C.accentSoft, border: `1px solid ${notice.tone === 'error' ? 'rgba(248,113,113,0.3)' : C.accentDim}`, borderRadius: 6, padding: '6px 10px' } }, [h('span', { key: 't' }, notice.text), h('button', { key: 'x', type: 'button', onClick: () => setNotice(null), style: { marginLeft: 'auto', border: 'none', background: 'transparent', color: C.dim, cursor: 'pointer', fontSize: 14 } }, '×')]) : null,
-        // 我的持仓（来自 dsh-stock-tracker 台账，真实记录）
+        notice ? h('div', { key: 'notice', style: { display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: notice.tone === 'error' ? C.up : notice.tone === 'warn' ? C.warn : C.accent, background: notice.tone === 'error' ? 'rgba(248,113,113,0.08)' : notice.tone === 'warn' ? 'rgba(251,191,36,0.08)' : C.accentSoft, border: `1px solid ${notice.tone === 'error' ? 'rgba(248,113,113,0.3)' : notice.tone === 'warn' ? 'rgba(251,191,36,0.3)' : C.accentDim}`, borderRadius: 6, padding: '6px 10px' } }, [h('span', { key: 't' }, notice.text), h('button', { key: 'x', type: 'button', onClick: () => setNotice(null), style: { marginLeft: 'auto', border: 'none', background: 'transparent', color: C.dim, cursor: 'pointer', fontSize: 14 } }, '×')]) : null,
+
+        /* ---- account summary cards: real account only ---- */
+        h('div', { key: 'cards', style: { display: 'flex', gap: 10, flexWrap: 'wrap' } }, [
+          h('div', { key: 'cash', style: { flex: '1 1 190px', minWidth: 180, background: C.panel, border: `1px solid ${C.accentDim}`, borderRadius: 8, padding: '11px 14px', display: 'flex', flexDirection: 'column', gap: 4 } }, [
+            h('div', { key: 'l', style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: C.dim, letterSpacing: 0.5 } }, [
+              h('span', { key: 't' }, '可用现金'), h('span', { key: 's', style: { fontSize: 10, color: C.faint } }, '手动设置'),
+              h('button', { key: 'e', type: 'button', onClick: () => setShowCash(true), title: '设置可用现金', style: { marginLeft: 'auto', border: `1px solid ${C.accentDim}`, background: C.accentSoft, color: C.accent, borderRadius: 4, fontSize: 11, padding: '1px 7px', cursor: 'pointer' } }, '✎ 设置现金'),
+            ]),
+            h('div', { key: 'v', style: { fontSize: 23, fontWeight: 700, fontFamily: MONO, color: C.accent, whiteSpace: 'nowrap' } }, `${money(cash)} 元`),
+            h('div', { key: 'sub', style: { fontSize: 11, color: C.faint } }, real?.cash_set ? `上次设置于 ${String(real?.updated_at ?? '').slice(0, 10)}` : '尚未设置 · 当前按 0 计'),
+          ]),
+          h(Card, { key: 'mv', label: '持仓市值', value: `${money(mv)} 元`, color: C.text, sub: `真实持仓 ${myPositions.length} 只 · 成本 ${money(costValue)} 元` }),
+          h(Card, { key: 'pnl', label: '浮动盈亏', value: `${pnl >= 0 ? '+' : ''}${money(pnl)} 元`, color: toneOf(pnl), sub: `持仓收益率 ${pct(pnlPct)}` }),
+          h(Card, { key: 'assets', label: '总资产（现金 + 市值）', value: `${money(totalAssets)} 元`, color: C.accent, accent: true, sub: `仓位 ${fixed(posPct, 2)}% · 现金占比 ${fixed(totalAssets > 0 ? (cash / totalAssets) * 100 : null, 2)}%` }),
+        ]),
+
+        /* ---- real holdings ---- */
         h(Panel, { key: 'my' }, [
           h('div', { key: 'hd', style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8, flexWrap: 'wrap' } }, [
-            h('span', { key: 't', style: { fontSize: 13, fontWeight: 700 } }, `我的持仓（真实台账 · ${myPositions.length} 只）`),
-            h(Badge, { key: 'src', color: C.accent }, '来源：股票台账 ledger.json'),
-            h('span', { key: 'h', style: { fontSize: 11, color: C.faint } }, '你在「股票台账」插件里记的真实持仓；点任意一行查看操作建议（建仓/加仓/做T/减仓/清仓）'),
-            myPositions.length > 0 ? h('span', { key: 's', style: { marginLeft: 'auto', fontSize: 12, color: C.dim } }, `合计市值 ${money(myMv)} 元 · 浮动盈亏 `, h('span', { style: { color: toneOf(myPnl), fontFamily: MONO, fontWeight: 700 } }, `${myPnl >= 0 ? '+' : ''}${money(myPnl)} 元`)) : null,
+            h('span', { key: 't', style: { fontSize: 13, fontWeight: 700 } }, `真实持仓 · ${myPositions.length} 只`),
+            h(Badge, { key: 'src', color: C.accent }, '真实台账 · 本机保存'),
+            h('span', { key: 'h', style: { fontSize: 11, color: C.faint } }, '你实际持有的股票；现价来自实时行情，点任意一行查看操作建议（建仓/加仓/做T/减仓/清仓）'),
+            h('div', { key: 'spacer', style: { flex: 1 } }),
+            h(Btn, { key: 'smart', variant: 'primary', disabled: levels.status === 'loading' || myPositions.length === 0, onClick: runSmartLevels, title: '基于实时行情与日K指标，为全部真实持仓智能推荐止损价与三档止盈价' }, levels.status === 'loading' ? '✦ 智能分析中…' : '✦ 智能止损止盈'),
+            h(Btn, { key: 'rf', disabled: refreshing || myPositions.length === 0, onClick: refreshQuotes, title: '用实时行情刷新全部真实持仓的现价与浮盈' }, refreshing ? '行情刷新中…' : '↻ 刷新行情'),
+            h(Btn, { key: 'pool', onClick: () => setShowPool(true), title: '从模拟持仓追踪池 / 交易计划中选择一只加入真实持仓' }, '⇩ 从追踪池加入'),
+            h(Btn, { key: 'add', onClick: () => { setAddPreset(null); setShowAdd(true) }, title: '搜索任意 A 股并添加到真实持仓' }, '＋ 添加真实持仓'),
           ]),
           myPositions.length === 0
-            ? h('div', { key: 'e', style: { fontSize: 12, color: C.dim } }, '真实台账里还没有持仓。可在左侧「股票台账」面板添加，或用工具 stock_open 记录一笔买入。')
+            ? h('div', { key: 'e', style: { fontSize: 12, color: C.dim, lineHeight: 1.8, padding: '6px 0' } }, '真实持仓为空。点右上角「＋ 添加真实持仓」搜索代码/名称手动添加，或点「⇩ 从追踪池加入」从模拟持仓追踪池 / 交易计划中选择。')
             : h('div', { key: 'tbl', style: { overflow: 'auto' } }, h('table', { style: { width: '100%', borderCollapse: 'collapse', fontSize: 12 } }, [
-                h('thead', { key: 'h' }, h('tr', {}, ['代码', '名称', '成本价', '持股数', '现价', '市值(元)', '浮动盈亏(元)', '盈亏率', '建仓日期', '操作'].map((c, i) => h('th', { key: c, style: { textAlign: i >= 2 && i <= 7 ? 'right' : 'left', padding: '5px 6px', color: C.faint, fontWeight: 600, fontSize: 11, borderBottom: `1px solid ${C.borderStrong}`, whiteSpace: 'nowrap', background: C.bg2 } }, c)))),
+                h('thead', { key: 'h' }, h('tr', {}, ['代码', '名称', '成本价', '持股数', '现价', '涨跌幅', '市值(元)', '浮动盈亏(元)', '盈亏率', '仓位占比', '止损价', '止盈价', '现价时间', '操作'].map((c, i) => h('th', { key: c, style: thStyle(i >= 2 && i <= 12) }, c)))),
                 h('tbody', { key: 'b' }, myPositions.map((p) => {
-                  const sel = { key: `ledger:${p.code}`, code: p.code, kind: 'ledger', name: p.name, cost: p.price, shares: p.quantity, stop: undefined }
+                  const sel = realSel(p)
+                  const chg = num(p.change_pct)
                   return h('tr', { key: p.code, onClick: () => pick(sel), tabIndex: 0, onKeyDown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(sel) } }, 'aria-selected': selected?.key === sel.key, style: rowSelStyle(sel.key) }, [
-                    h('td', { key: 'c', style: td(C.accent) }, p.code), h('td', { key: 'n', style: td() }, p.name),
-                    h('td', { key: 'p', style: td(C.text, 'right') }, fixed(p.price, 3)), h('td', { key: 'q', style: td(C.text, 'right') }, String(p.quantity ?? '—')),
-                    h('td', { key: 'lp', style: td(C.text, 'right') }, fixed(p.last_price, 2)), h('td', { key: 'mv', style: td(C.text, 'right') }, money(p.market_value)),
-                    h('td', { key: 'pnl', style: td(toneOf(p.pnl), 'right') }, `${(num(p.pnl) ?? 0) >= 0 ? '+' : ''}${money(p.pnl)}`),
-                    h('td', { key: 'pct', style: td(toneOf(p.pnl_pct), 'right') }, pct(p.pnl_pct)),
-                    h('td', { key: 'd', style: td(C.dim) }, String(p.opened_at ?? '').slice(0, 10)),
-                    h('td', { key: 'act', style: td(C.accent) }, selected?.key === sel.key ? '查看中 ▸' : '查看建议'),
-                  ])
-                })),
-              ])),
-        ]),
-        selected ? h('div', { key: 'advice' }, h(AdviceCard, { advice: advice.data, loading: advice.status === 'loading', error: advice.status === 'error' ? advice.error : null, onRetry: () => selected && runAdvice(selected), title: `操作建议 · ${selected.name ?? ''} ${selected.code}` })) : null,
-        h('div', { key: 'cards', style: { display: 'flex', gap: 10, flexWrap: 'wrap' } }, [
-          h(Card, { key: 'c', label: '现金', value: money(acct.cash), color: C.accent, accent: true }),
-          h(Card, { key: 'm', label: '持仓市值', value: money(acct.market_value), color: C.text, sub: `持仓 ${acct.holding_count ?? 0} 只 · 观察/待触发 ${positions.filter((p) => p.status !== 'holding').length} 条` }),
-          h(Card, { key: 'r', label: '已实现盈亏', value: money(acct.realized_pnl), color: toneOf(acct.realized_pnl) }),
-          h(Card, { key: 'u', label: '浮动盈亏', value: money(acct.unrealized_pnl), color: toneOf(acct.unrealized_pnl) }),
-          h(Card, { key: 'e', label: '总权益', value: money(acct.equity), color: C.accent, sub: `累计收益率 ${pct(acct.total_return_pct)}` }),
-        ]),
-        // 手动添加的模拟持仓
-        h(Panel, { key: 'manual' }, [
-          h('div', { key: 'hd', style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8, flexWrap: 'wrap' } }, [
-            h('span', { key: 't', style: { fontSize: 13, fontWeight: 700 } }, `手动持仓（模拟 · ${manualPositions.length} 只）`),
-            h('span', { key: 'h', style: { fontSize: 11, color: C.faint } }, '手动录入的模拟仓位：自动纳入盘后追踪（止损/止盈），点行查看建议'),
-            manualPositions.length > 0 ? h('span', { key: 's', style: { fontSize: 12, color: C.dim } }, '浮动盈亏 ', h('span', { style: { color: toneOf(manualPnl), fontFamily: MONO, fontWeight: 700 } }, `${manualPnl >= 0 ? '+' : ''}${money(manualPnl)} 元`)) : null,
-            h(Btn, { key: 'add', variant: 'primary', onClick: () => setShowAdd(true), style: { marginLeft: 'auto' } }, '＋ 手动添加持仓'),
-          ]),
-          manualPositions.length === 0
-            ? h('div', { key: 'e', style: { fontSize: 12, color: C.dim, lineHeight: 1.7 } }, '还没有手动录入的模拟持仓。点右上角「＋ 手动添加持仓」：搜索股票（代码/名称）→ 填股数、成本价、止损/止盈 → 确认；同一代码自动合并加仓。')
-            : h('div', { key: 'tbl', style: { overflow: 'auto' } }, h('table', { style: { width: '100%', borderCollapse: 'collapse', fontSize: 12 } }, [
-                h('thead', { key: 'h' }, h('tr', {}, ['代码', '名称', '持股数', '成本价', '现价', '市值(元)', '浮动盈亏(元)', '盈亏率', '止损价', '止盈价', '录入日期', '操作'].map((c, i) => h('th', { key: c, style: { textAlign: i >= 2 && i <= 9 ? 'right' : 'left', padding: '5px 6px', color: C.faint, fontWeight: 600, fontSize: 11, borderBottom: `1px solid ${C.borderStrong}`, whiteSpace: 'nowrap', background: C.bg2 } }, c)))),
-                h('tbody', { key: 'b' }, manualPositions.map((p) => {
-                  const sel = { key: `manual:${p.plan_id}`, code: p.code, plan_id: p.plan_id, kind: 'manual', name: p.name, cost: p.avg_cost, shares: p.shares, stop: p.stop_loss_price }
-                  return h('tr', { key: p.plan_id, onClick: () => pick(sel), tabIndex: 0, onKeyDown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(sel) } }, 'aria-selected': selected?.key === sel.key, style: rowSelStyle(sel.key) }, [
-                    h('td', { key: 'c', style: td(C.accent) }, p.code), h('td', { key: 'n', style: td() }, p.name), h('td', { key: 'q', style: td(C.text, 'right') }, String(p.shares ?? '—')),
-                    h('td', { key: 'cost', style: td(C.text, 'right') }, fixed(p.avg_cost, 3)), h('td', { key: 'lp', style: td(C.text, 'right') }, fixed(p.last_price)),
-                    h('td', { key: 'mv', style: td(C.text, 'right') }, money(p.market_value)),
-                    h('td', { key: 'pnl', style: td(toneOf(p.pnl), 'right') }, `${(num(p.pnl) ?? 0) >= 0 ? '+' : ''}${money(p.pnl)}`), h('td', { key: 'pct', style: td(toneOf(p.pnl_pct), 'right') }, pct(p.pnl_pct)),
-                    h('td', { key: 'sl', style: td(C.warn, 'right') }, fixed(p.stop_loss_price)), h('td', { key: 'tp', style: td(C.up, 'right') }, fixed(p.take_profit_price)),
-                    h('td', { key: 'd', style: td(C.dim) }, String(p.opened_date ?? '').slice(0, 10)),
+                    h('td', { key: 'c', style: td(C.accent) }, h('span', { style: { fontFamily: MONO, fontWeight: 600 } }, p.code)),
+                    h('td', { key: 'n', style: td() }, [h('div', { key: 'nm', style: { fontWeight: 600 } }, p.name || p.code), p.note ? h('div', { key: 'nt', style: { fontSize: 10.5, color: C.faint, marginTop: 1 } }, p.note) : null]),
+                    h('td', { key: 'p', style: { ...td(C.text, 'right'), fontFamily: MONO } }, fixed(p.cost_price, 3)),
+                    h('td', { key: 'q', style: { ...td(C.text, 'right'), fontFamily: MONO } }, String(p.shares ?? '—')),
+                    h('td', { key: 'lp', style: { ...td(C.text, 'right'), fontFamily: MONO, fontWeight: 600 } }, fixed(p.last_price)),
+                    h('td', { key: 'chg', style: { ...td(toneOf(chg), 'right'), fontFamily: MONO } }, chg === null ? '—' : pct(chg)),
+                    h('td', { key: 'mv', style: { ...td(C.text, 'right'), fontFamily: MONO } }, money(p.market_value)),
+                    h('td', { key: 'pnl', style: { ...td(toneOf(p.pnl), 'right'), fontFamily: MONO } }, `${(num(p.pnl) ?? 0) >= 0 ? '+' : ''}${money(p.pnl)}`),
+                    h('td', { key: 'pct', style: { ...td(toneOf(p.pnl_pct), 'right'), fontFamily: MONO } }, pct(p.pnl_pct)),
+                    h('td', { key: 'w', style: { ...td(C.dim, 'right'), fontFamily: MONO } }, `${fixed(p.weight_pct, 1)}%`),
+                    h('td', { key: 'sl', style: { ...td(C.warn, 'right'), fontFamily: MONO } }, p.stop_loss !== null && p.stop_loss !== undefined ? fixed(p.stop_loss) : '—'),
+                    h('td', { key: 'tp', style: { ...td(C.up, 'right'), fontFamily: MONO } }, p.take_profit !== null && p.take_profit !== undefined ? fixed(p.take_profit) : '—'),
+                    h('td', { key: 'd', style: { ...td(C.dim), whiteSpace: 'nowrap', fontSize: 11 } }, [h('div', { key: 'a', style: { fontFamily: MONO } }, String(p.last_price_at || '').slice(0, 16) || '—'), h('div', { key: 'b', style: { fontSize: 10, color: C.faint } }, p.last_price_source === 'cost' || !p.last_price_source ? '尚未刷新行情' : `来源 ${p.last_price_source}`)]),
                     h('td', { key: 'act', style: { ...td(), whiteSpace: 'nowrap' } }, [
-                      h('button', { key: 'v', type: 'button', onClick: (e) => { e.stopPropagation(); pick(sel) }, style: { border: `1px solid ${C.accentDim}`, background: C.accentSoft, color: C.accent, borderRadius: 4, fontSize: 11, padding: '1px 6px', cursor: 'pointer', marginRight: 4 } }, selected?.key === sel.key ? '查看中' : '建议'),
-                      h('button', { key: 'd', type: 'button', title: '删除该手动持仓（按最新价退回模拟现金）', onClick: (e) => { e.stopPropagation(); removeManual(p.plan_id) }, style: { border: `1px solid ${C.border}`, background: C.bg2, color: C.dim, borderRadius: 4, fontSize: 11, padding: '1px 6px', cursor: 'pointer' } }, '删除'),
+                      h('button', { key: 'v', type: 'button', title: '查看操作建议', onClick: (e) => { e.stopPropagation(); pick(sel) }, style: { border: `1px solid ${C.accentDim}`, background: selected?.key === sel.key ? C.accentSoft : C.bg2, color: C.accent, borderRadius: 4, fontSize: 11, padding: '2px 7px', cursor: 'pointer', marginRight: 4 } }, selected?.key === sel.key ? '查看中' : '建议'),
+                      h('button', { key: 'e', type: 'button', title: '编辑股数 / 成本 / 止损止盈 / 备注', onClick: (e) => { e.stopPropagation(); setEditing(p) }, style: { border: `1px solid ${C.border}`, background: C.bg2, color: C.text, borderRadius: 4, fontSize: 11, padding: '2px 7px', cursor: 'pointer', marginRight: 4 } }, '编辑'),
+                      confirmDelete === p.code
+                        ? [h('button', { key: 'y', type: 'button', title: '确认删除', onClick: (e) => { e.stopPropagation(); removeReal(p) }, style: { border: `1px solid ${C.up}`, background: 'rgba(248,113,113,0.12)', color: C.up, borderRadius: 4, fontSize: 11, padding: '2px 7px', cursor: 'pointer', marginRight: 4 } }, '确认删除'),
+                           h('button', { key: 'n', type: 'button', onClick: (e) => { e.stopPropagation(); setConfirmDelete(null) }, style: { border: `1px solid ${C.border}`, background: C.bg2, color: C.dim, borderRadius: 4, fontSize: 11, padding: '2px 7px', cursor: 'pointer' } }, '取消')]
+                        : h('button', { key: 'd', type: 'button', title: '从真实持仓删除（仅删记录，不影响现金）', onClick: (e) => { e.stopPropagation(); setConfirmDelete(p.code) }, style: { border: `1px solid ${C.border}`, background: C.bg2, color: C.dim, borderRadius: 4, fontSize: 11, padding: '2px 7px', cursor: 'pointer' } }, '删除'),
                     ]),
                   ])
                 })),
               ])),
+          h('div', { key: 'foot', style: { display: 'flex', alignItems: 'center', gap: 10, marginTop: 8, flexWrap: 'wrap', fontSize: 11, color: C.faint, lineHeight: 1.6 } }, [
+            h('span', { key: 'f1' }, '口径：市值 = 现价 × 股数；浮动盈亏 = 市值 − 成本价 × 股数；总资产 = 手动设置的现金 + 持仓市值；盈亏率 = 浮动盈亏 ÷ 持仓成本。'),
+            h('span', { key: 'f2', style: { marginLeft: 'auto', fontFamily: MONO } }, `台账 ${real?.path ? String(real.path).replace(/\\/g, '/') : '—'}`),
+          ]),
         ]),
+        levels.status !== 'idle' ? h(SmartLevelsPanel, { key: 'levels', levels, positions: myPositions, adopting, onRetry: runSmartLevels, onAdopt: adoptLevels, onClose: () => setLevels({ status: 'idle', data: null, error: null }) }) : null,
+        selected ? h('div', { key: 'advice' }, h(AdviceCard, { advice: advice.data, loading: advice.status === 'loading', error: advice.status === 'error' ? advice.error : null, onRetry: () => selected && runAdvice(selected), title: `操作建议 · ${selected.name ?? ''} ${selected.code}` })) : null,
+
+        /* ---- tracking pool (read-only source for adding) ---- */
         h(Panel, { key: 'pos' }, [
           h('div', { key: 'hd', style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8, flexWrap: 'wrap' } }, [
-            h('span', { key: 't', style: { fontSize: 13, fontWeight: 700 } }, `模拟持仓追踪池（${positions.length} 条计划）`),
-            h(Badge, { key: 'k', color: C.dim }, `持仓中 ${acct.holding_count ?? 0} · 待触发 ${positions.filter((p) => p.status === 'watching').length} · 观察 ${positions.filter((p) => p.status === 'observing').length}`),
-            h('span', { key: 'h', style: { fontSize: 11, color: C.faint } }, '状态：观察中 / 待触发（收盘到触发价且在上沿内）→ 持仓中 → 已清仓；点任意一行查看操作建议'),
-            h(Btn, { key: 'track', variant: 'primary', disabled: busy, onClick: onRunTrack, style: { marginLeft: 'auto' } }, busy ? t('jobRunning') : t('runTrack')),
+            h('span', { key: 't', style: { fontSize: 13, fontWeight: 700 } }, `追踪池（${positions.length} 条计划 · 只读）`),
+            ...['holding', 'watching', 'observing', 'closed'].map((st) => {
+              const n = positions.filter((p) => p.status === st).length
+              if (n === 0) return null
+              return h(Badge, { key: `k-${st}`, color: poolMeta(st).color }, `${statusWord(st, t)} ${n}`)
+            }).filter(Boolean),
+            h('span', { key: 'h', style: { fontSize: 11, color: C.faint } }, '选股/盘后追踪生成的计划与模拟持仓；这里只作为「加入真实持仓」的来源，不再展示模拟账户'),
+            h('div', { key: 'sp', style: { flex: 1 } }),
+            h(Btn, { key: 'track', disabled: busy, onClick: onRunTrack }, busy ? t('jobRunning') : t('runTrack')),
           ]),
           positions.length === 0 ? h('div', { key: 'e', style: { display: 'flex', alignItems: 'center', gap: 10, fontSize: 12, color: C.dim } }, [
-            h('span', { key: 't' }, '还没有追踪中的计划；运行选股后，计划会自动进入模拟追踪池。'), h(Btn, { key: 'go', onClick: () => onNav('screen'), style: { padding: '3px 9px' } }, t('runScreen')),
+            h('span', { key: 't' }, '追踪池为空；运行选股后，计划会自动进入追踪池。'), h(Btn, { key: 'go', onClick: () => onNav('screen'), style: { padding: '3px 9px' } }, t('runScreen')),
           ])
             : h('div', { key: 'tbl', style: { overflow: 'auto' } }, h('table', { style: { width: '100%', borderCollapse: 'collapse', fontSize: 12 } }, [
-                h('thead', { key: 'h' }, h('tr', {}, ['代码', '名称', '状态', '触发价', '止损价', 'MA20', '成本价', '持股数', '最近价', '更新日期', '备注'].map((c, i) => h('th', { key: c, style: { textAlign: i >= 3 && i <= 8 ? 'right' : 'left', padding: '5px 6px', color: C.dim, fontWeight: 500, borderBottom: `1px solid ${C.border}`, whiteSpace: 'nowrap' } }, c)))),
-                h('tbody', { key: 'b' }, positions.map((p) => {
+                h('thead', { key: 'h' }, h('tr', {}, ['代码', '名称', '状态', '触发价', '止损价', 'MA20', '最近价', '更新日期', '备注', '加入真实持仓'].map((c, i) => h('th', { key: c, style: thStyle(i >= 3 && i <= 6) }, c)))),
+                h('tbody', { key: 'b' }, poolSorted.map((p) => {
+                  const held = realCodes.has(p.code)
+                  const meta = poolMeta(p.status)
                   const sel = { key: `paper:${p.plan_id}`, code: p.code, plan_id: p.plan_id, kind: p.status === 'holding' ? 'paper' : 'candidate', name: p.name }
-                  return h('tr', { key: p.plan_id, onClick: () => pick(sel), tabIndex: 0, onKeyDown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(sel) } }, 'aria-selected': selected?.key === sel.key, style: rowSelStyle(sel.key) }, [
+                  const rowActive = selected?.key === sel.key
+                  return h('tr', { key: p.plan_id, onClick: () => pick(sel), tabIndex: 0, onKeyDown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(sel) } }, 'aria-selected': rowActive, style: { ...rowSelStyle(sel.key), boxShadow: `inset 3px 0 0 ${meta.color}` } }, [
                     h('td', { key: 'c', style: td(C.accent) }, p.code), h('td', { key: 'n', style: td() }, p.name),
-                    h('td', { key: 's', style: td() }, h(Badge, { color: p.status === 'holding' ? C.accent : (p.status === 'closed' ? C.faint : C.dim) }, statusWord(p.status, t))),
-                    h('td', { key: 't', style: td(C.accent, 'right') }, fixed(p.entry_trigger_price)), h('td', { key: 'l', style: td(C.warn, 'right') }, fixed(p.stop_loss_price)),
-                    h('td', { key: 'm', style: td(C.text, 'right') }, fixed(p.ma20)), h('td', { key: 'cost', style: td(C.text, 'right') }, p.avg_cost > 0 ? fixed(p.avg_cost) : '—'),
-                    h('td', { key: 'sh', style: td(C.text, 'right') }, p.remaining_shares > 0 ? String(p.remaining_shares) : '—'), h('td', { key: 'lp', style: td(C.text, 'right') }, fixed(p.state?.last_price)),
+                    h('td', { key: 's', style: td() }, h(Badge, { color: meta.color, style: { background: meta.bg, border: `1px solid ${meta.color}88`, fontWeight: p.status === 'holding' || p.status === 'watching' ? 700 : 500 } }, statusWord(p.status, t))),
+                    h('td', { key: 't', style: { ...td(C.accent, 'right'), fontFamily: MONO } }, fixed(p.entry_trigger_price)), h('td', { key: 'l', style: { ...td(C.warn, 'right'), fontFamily: MONO } }, fixed(p.stop_loss_price)),
+                    h('td', { key: 'm', style: { ...td(C.text, 'right'), fontFamily: MONO } }, fixed(p.ma20)), h('td', { key: 'lp', style: { ...td(C.text, 'right'), fontFamily: MONO } }, fixed(p.state?.last_price)),
                     h('td', { key: 'u', style: td(C.dim) }, String(p.updated_at ?? '').slice(0, 10)),
                     h('td', { key: 'note', style: td(C.faint) }, p.remaining_shares === 0 && p.status !== 'closed' ? `计划买入 ${p.original_shares ?? 0} 股，等待触发` : (p.status === 'closed' ? `已清仓 · 实现盈亏 ${money(p.state?.realized_pnl)}` : `成本 ${fixed(p.avg_cost)} · 峰值 ${fixed(p.state?.peak_close)}`)),
+                    h('td', { key: 'add', style: td() }, h('button', { type: 'button', title: held ? '已在真实持仓中，点击可继续加仓' : '把这只见标的加入真实持仓', onClick: (e) => { e.stopPropagation(); const it = poolItems.find((x) => x.code === p.code); if (it) addFromPool(it) }, style: { border: `1px solid ${held ? C.warn : C.accentDim}`, background: held ? 'rgba(251,191,36,0.08)' : C.accentSoft, color: held ? C.warn : C.accent, borderRadius: 4, fontSize: 11, padding: '2px 8px', cursor: 'pointer', whiteSpace: 'nowrap' } }, held ? '加仓' : '＋ 加入持仓')),
                   ])
                 })),
               ])),
         ]),
-        h('div', { key: 'row', style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 12, alignItems: 'start' } }, [
-          h(Panel, { key: 'events' }, [
-            h('div', { key: 't', style: { fontSize: 13, fontWeight: 700, marginBottom: 6 } }, `追踪事件（${events.length} 条）`),
-            events.length === 0 ? h('div', { key: 'e', style: { fontSize: 12, color: C.faint } }, '暂无追踪事件；盘后运行「盘后追踪」后会生成触发买入/止损/止盈提醒。')
-              : h('div', { key: 'l', style: { display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 260, overflow: 'auto' } }, events.slice(0, 30).map((e, i) => {
-                const color = e.event_type === 'danger' ? C.up : (e.event_type === 'success' || e.event_type === 'buy' ? C.accent : C.dim)
-                return h('div', { key: `${e.dedupe_key || i}`, style: { fontSize: 12, padding: '6px 8px', background: C.bg2, borderRadius: 6, borderLeft: `2px solid ${color}` } }, [
-                  h('div', { key: 'h', style: { display: 'flex', gap: 8, marginBottom: 2 } }, [
-                    h('span', { key: 'd', style: { color: C.faint, fontFamily: MONO } }, e.event_date), h('span', { key: 'c', style: { color: C.accent, fontFamily: MONO } }, e.code), h('span', { key: 'n', style: { color: C.text } }, e.name),
-                    h('span', { key: 't', style: { marginLeft: 'auto', color, fontWeight: 600 } }, String(e.event_type ?? '').toUpperCase()),
-                  ]),
-                  h('div', { key: 'm', style: { color: C.dim, lineHeight: 1.55 } }, e.message ?? ''),
-                ])
-              })),
+
+        /* ---- tracking events (only informational) ---- */
+        h(Panel, { key: 'events' }, [
+          h('div', { key: 't', style: { fontSize: 13, fontWeight: 700, marginBottom: 6 } }, `追踪池事件（${events.length} 条 · 仅模拟追踪参考）`),
+          events.length === 0 ? h('div', { key: 'e', style: { fontSize: 12, color: C.faint } }, '暂无追踪事件；盘后运行「盘后追踪」后会生成触发买入/止损/止盈提醒。')
+            : h('div', { key: 'l', style: { display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 220, overflow: 'auto' } }, events.slice(0, 30).map((e, i) => {
+              const color = e.event_type === 'danger' ? C.up : (e.event_type === 'success' || e.event_type === 'buy' ? C.accent : C.dim)
+              return h('div', { key: `${e.dedupe_key || i}`, style: { fontSize: 12, padding: '6px 8px', background: C.bg2, borderRadius: 6, borderLeft: `2px solid ${color}` } }, [
+                h('div', { key: 'h', style: { display: 'flex', gap: 8, marginBottom: 2 } }, [
+                  h('span', { key: 'd', style: { color: C.faint, fontFamily: MONO } }, e.event_date), h('span', { key: 'c', style: { color: C.accent, fontFamily: MONO } }, e.code), h('span', { key: 'n', style: { color: C.text } }, e.name),
+                  h('span', { key: 't', style: { marginLeft: 'auto', color, fontWeight: 600 } }, String(e.event_type ?? '').toUpperCase()),
+                ]),
+                h('div', { key: 'm', style: { color: C.dim, lineHeight: 1.55 } }, e.message ?? ''),
+              ])
+            })),
+        ]),
+
+        showAdd ? h(RealPositionDialog, { key: 'add-dlg', t, mode: 'add', initial: addPreset || {}, onCancel: () => { setShowAdd(false); setAddPreset(null) }, onSaved: (value) => { setShowAdd(false); setAddPreset(null); const p = value?.position || {}; say('ok', `已${value?.merged ? '加仓合并' : '添加'}：${p.name ?? ''} ${p.code ?? ''} ${p.shares ?? ''} 股 @ ${fixed(p.cost_price, 3)}，已记入真实持仓`); onReload?.() } }) : null,
+        editing ? h(RealPositionDialog, { key: 'edit-dlg', t, mode: 'edit', initial: editing, onCancel: () => setEditing(null), onSaved: () => { setEditing(null); say('ok', `已保存真实持仓修改：${editing.name || ''} ${editing.code}`); onReload?.() } }) : null,
+        showCash ? h(CashDialog, { key: 'cash-dlg', current: cash, onCancel: () => setShowCash(false), onSaved: (r) => { setShowCash(false); say('ok', `可用现金已设置为 ${money(r?.portfolio?.cash ?? 0)} 元`); onReload?.() } }) : null,
+        showPool ? h(PoolPickDialog, { key: 'pool-dlg', items: poolItems, existingCodes: realCodes, onCancel: () => setShowPool(false), onPick: addFromPool }) : null,
+      ])
+    }
+
+    /* ------------------------------------------ analysis tab: real holdings only */
+    const ANALYSIS_TONE = { danger: C.up, warn: C.warn, accent: C.accent, dim: C.dim, secondary: C.dim }
+
+    /** Horizontal price track: stop → cost → price → TP1 → TP2 → TP3. */
+    function PriceTrack(props) {
+      const { item } = props
+      const rng = item.range ?? {}
+      const lo = num(rng.low), hi = num(rng.high)
+      if (!(hi > lo)) return null
+      const pos = (v) => Math.max(0, Math.min(100, ((num(v) - lo) / (hi - lo)) * 100))
+      const marks = [
+        { k: 'stop', v: item.stop_loss, color: C.warn, label: '止损' },
+        { k: 'cost', v: item.cost_price, color: C.dim, label: '成本' },
+        { k: 'price', v: item.price, color: C.accent, label: '现价' },
+        ...(item.take_profit_targets ?? []).map((x, i) => ({ k: `tp${i}`, v: x.price, color: i === 0 ? C.up : C.dim, label: `T${i + 1}` })),
+      ]
+      const visible = marks.filter((m) => num(m.v) !== null && num(m.v) >= lo && num(m.v) <= hi)
+      const stopX = pos(item.stop_loss); const tpX = pos(item.take_profit_targets?.[0]?.price ?? item.price); const priceX = pos(item.price)
+      return h('div', { style: { padding: '14px 6px 30px', position: 'relative' } }, [
+        h('div', { key: 'bar', style: { height: 6, borderRadius: 3, background: `linear-gradient(90deg, rgba(251,191,36,0.45) 0%, rgba(251,191,36,0.25) ${stopX}%, rgba(34,211,238,0.35) ${priceX}%, rgba(248,113,113,0.35) ${tpX}%, rgba(248,113,113,0.15) 100%)`, position: 'relative' } }),
+        ...visible.map((m) => {
+          const x = pos(m.v)
+          return h('div', { key: m.k, style: { position: 'absolute', left: `calc(${x}% + 6px)`, top: 6, transform: 'translateX(-50%)', display: 'flex', flexDirection: 'column', alignItems: 'center', pointerEvents: 'none' } }, [
+            h('div', { key: 'd', style: { width: 10, height: 10, borderRadius: 5, background: m.color, border: `2px solid ${C.panel}`, marginTop: -2 } }),
+            h('div', { key: 't', style: { fontSize: 10.5, color: m.color, fontFamily: MONO, marginTop: 3, whiteSpace: 'nowrap' } }, `${m.label} ${fixed(m.v)}`),
+          ])
+        }),
+      ])
+    }
+
+    /** One position analysis card. */
+    function AnalysisCard(props) {
+      const { item, onAdopt, adopting } = props
+      const [open, setOpen] = React.useState(true)
+      if (!item || item.ok === false) return h('div', { style: { fontSize: 12, color: C.warn, padding: '8px 10px', border: '1px solid rgba(251,191,36,0.3)', borderRadius: 8 } }, `${item?.name ?? ''} ${item?.code ?? ''}：${item?.error ?? '分析失败'}`)
+      const v = item.verdict ?? {}
+      const tone = ANALYSIS_TONE[v.tone] ?? C.dim
+      const ind = item.indicators ?? {}
+      const q = item.quote ?? {}
+      const saved = item.saved ?? {}
+      const tg = item.take_profit_targets ?? []
+      const stopAdopted = saved.stop_loss !== null && saved.stop_loss !== undefined && Math.abs(num(saved.stop_loss) - num(item.stop_loss)) < 0.005
+      const tpAdopted = saved.take_profit !== null && saved.take_profit !== undefined && Math.abs(num(saved.take_profit) - num(tg[0]?.price)) < 0.005
+      const busy = adopting === item.code
+      const gradeColor = item.grade === 'A' ? C.accent : item.grade === 'B' ? C.text : item.grade === 'C' ? C.warn : C.up
+      const scoreRows = [['趋势结构', item.scores?.trend, 30], ['量价动能', item.scores?.momentum, 20], ['相对强度', item.scores?.relative, 15], ['风险收益', item.scores?.risk_reward, 20], ['持仓盈亏', item.scores?.profit, 15]]
+      return h(Panel, { key: item.code, style: { padding: '10px 12px', borderLeft: `3px solid ${tone}` } }, [
+        h('div', { key: 'top', style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } }, [
+          h('span', { key: 'n', style: { fontFamily: MONO, color: C.accent, fontWeight: 700, fontSize: 13.5 } }, item.code), h('span', { key: 'nm', style: { fontWeight: 700, fontSize: 13.5 } }, item.name),
+          h(Badge, { key: 'act', color: tone, style: { fontWeight: 700, fontSize: 12 } }, v.action_label ?? '—'),
+          h('span', { key: 'grade', style: { fontSize: 11.5, color: C.dim } }, `综合评分 `, h('span', { style: { color: gradeColor, fontFamily: MONO, fontWeight: 700, fontSize: 14 } }, String(item.score ?? '—')), h('span', { style: { color: gradeColor, fontFamily: MONO, marginLeft: 3 } }, `(${item.grade}·${item.grade_label ?? ''})`)),
+          h('span', { key: 'sp', style: { flex: 1 } }),
+          h('span', { key: 'px', style: { fontFamily: MONO, fontSize: 12, color: C.dim } }, `现价 `, h('span', { style: { color: C.text, fontWeight: 700, fontSize: 13.5 } }, fixed(item.price)), item.change_pct !== null && item.change_pct !== undefined ? h('span', { style: { color: toneOf(item.change_pct), marginLeft: 4 } }, pct(item.change_pct)) : null, ` · 成本 ${fixed(item.cost_price, 3)} × ${item.shares} 股 · 盈亏 `, h('span', { style: { color: toneOf(item.pnl_pct), fontWeight: 700 } }, `${pct(item.pnl_pct)}（${(item.pnl_amt ?? 0) >= 0 ? '+' : ''}${money(item.pnl_amt)} 元）`)),
+        ]),
+        h('div', { key: 'verdict', style: { marginTop: 8, padding: '8px 10px', background: C.bg2, borderRadius: 6, borderLeft: `3px solid ${tone}`, fontSize: 13, lineHeight: 1.65, color: C.text } }, v.one_liner ?? ''),
+        h('div', { key: 'trig', style: { marginTop: 6, display: 'flex', gap: 6, flexWrap: 'wrap' } }, (v.triggers ?? []).map((x, i) => h('span', { key: i, style: { fontSize: 11.5, color: C.text, background: C.accentSoft, border: `1px solid ${C.accentDim}`, borderRadius: 4, padding: '2px 7px', lineHeight: 1.6 } }, x))),
+        h('div', { key: 'track' }, h(PriceTrack, { item })),
+        h('div', { key: 'grid', style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1.15fr) minmax(0, 1fr)', gap: 10, alignItems: 'start' } }, [
+          h('div', { key: 'left', style: { display: 'flex', flexDirection: 'column', gap: 8 } }, [
+            h('div', { key: 'quote', style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(86px, 1fr))', gap: '5px 10px', fontSize: 11.5, background: C.bg2, border: `1px solid ${C.border}`, borderRadius: 6, padding: '7px 9px' } }, [
+              ['今开', fixed(q.open)], ['最高', fixed(q.high)], ['最低', fixed(q.low)], ['昨收', fixed(q.prev_close)],
+              ['振幅', q.amplitude !== null && q.amplitude !== undefined ? `${fixed(q.amplitude)}%` : '—'], ['量比', fixed(q.volume_ratio)], ['换手', q.turnover_rate !== null && q.turnover_rate !== undefined ? `${fixed(q.turnover_rate)}%` : '—'], ['成交额', q.amount ? yi(q.amount) : '—'],
+            ].flatMap(([k, val]) => [h('span', { key: `k${k}`, style: { color: C.faint } }, k), h('span', { key: `v${k}`, style: { color: C.text, fontFamily: MONO, textAlign: 'right' } }, String(val))])),
+            h('div', { key: 'src', style: { fontSize: 11, color: C.faint, fontFamily: MONO } }, `行情时间 ${q.quote_time || '—'} · 来源 ${q.source || '—'}${q.is_today === false ? ' · ⚠ 非当日实时（最近交易日收盘口径）' : ''} · 日K ${item.kline_date || '—'}${item.data_ok ? '' : ' · 指标不足'}`),
+            h('div', { key: 'tech', style: { fontSize: 11.5, color: C.dim, fontFamily: MONO, lineHeight: 1.7 } }, `MA5 ${fixed(ind.ma5)} · MA10 ${fixed(ind.ma10)} · MA20 ${fixed(ind.ma20)} · MA60 ${fixed(ind.ma60)} · ATR ${fixed(ind.atr)} (${fixed(ind.atr_pct)}%) · 20日高/低 ${fixed(ind.high_20)}/${fixed(ind.low_20)} · 20日涨幅 ${pct(ind.ret20)}`),
+            h('div', { key: 'stage', style: { fontSize: 11.5, color: C.dim, lineHeight: 1.6 } }, item.stage_text ?? ''),
+            item.t_ok && item.t_plan ? h('div', { key: 't', style: { fontSize: 11.5, color: C.dim, background: C.bg2, borderRadius: 6, padding: '6px 9px', lineHeight: 1.7 } }, [h('span', { key: 'l', style: { color: C.accent, fontWeight: 700 } }, '做T参考 '), h('span', { key: 'v', style: { fontFamily: MONO, color: C.text } }, `高抛 ${fixed(item.t_plan.sell_price)} / 回补 ${fixed(item.t_plan.buy_price)} · 振幅 ${fixed(item.t_plan.swing_pct)}% · 用底仓约 ${item.t_plan.t_shares} 股`), h('div', { key: 'w', style: { color: C.faint, fontSize: 11 } }, '高抛后若突破不回头可能接不回，只用底仓 1/3 做 T，底仓不动')]) : null,
           ]),
-          h(Panel, { key: 'trades' }, [
-            h('div', { key: 't', style: { fontSize: 13, fontWeight: 700, marginBottom: 6 } }, `模拟成交流水（${trades.length} 笔）`),
-            trades.length === 0 ? h('div', { key: 'e', style: { fontSize: 12, color: C.faint } }, '还没有模拟成交。计划触发买入后，会按收盘价±滑点与佣金/印花税模拟成交并记入流水。')
-              : h('div', { key: 'tbl', style: { overflow: 'auto', maxHeight: 260 } }, h('table', { style: { width: '100%', borderCollapse: 'collapse', fontSize: 12 } }, [
-                  h('thead', { key: 'h' }, h('tr', {}, ['日期', '方向', '代码', '名称', '价格', '股数', '费用', '盈亏'].map((c, i) => h('th', { key: c, style: { textAlign: i >= 4 ? 'right' : 'left', padding: '4px 5px', color: C.dim, fontWeight: 500, borderBottom: `1px solid ${C.border}`, whiteSpace: 'nowrap' } }, c)))),
-                  h('tbody', { key: 'b' }, trades.map((x, i) => h('tr', { key: x.id ?? i }, [
-                    h('td', { key: 'd', style: td(C.dim) }, x.trade_date), h('td', { key: 's', style: td(x.side === 'sell' ? C.down : C.up) }, x.side === 'sell' ? '卖出' : '买入'),
-                    h('td', { key: 'c', style: td(C.accent) }, x.code), h('td', { key: 'n', style: td() }, x.name), h('td', { key: 'p', style: td(C.text, 'right') }, fixed(x.price, 3)),
-                    h('td', { key: 'q', style: td(C.text, 'right') }, String(x.shares)), h('td', { key: 'f', style: td(C.dim, 'right') }, fixed(x.fee)), h('td', { key: 'pn', style: td(toneOf(x.pnl), 'right') }, num(x.pnl) ? money(x.pnl) : '—'),
-                  ]))),
-                ])),
+          h('div', { key: 'right', style: { display: 'flex', flexDirection: 'column', gap: 8 } }, [
+            h('div', { key: 'tiles', style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(104px, 1fr))', gap: 6 } }, [
+              h('div', { key: 'stop', style: { background: C.bg2, border: `1px solid ${C.border}`, borderRadius: 6, padding: '6px 8px' } }, [h('div', { key: 'l', style: { fontSize: 11, color: C.dim } }, '建议止损'), h('div', { key: 'v', style: { fontSize: 15, fontWeight: 700, fontFamily: MONO, color: C.warn } }, fixed(item.stop_loss)), h('div', { key: 's', style: { fontSize: 10.5, color: C.faint } }, `距现价 ${fixed(item.stop_distance_pct)}%`) ]),
+              ...tg.map((x, i) => h('div', { key: `tp${i}`, style: { background: C.bg2, border: `1px solid ${C.border}`, borderRadius: 6, padding: '6px 8px' } }, [h('div', { key: 'l', style: { fontSize: 11, color: C.dim } }, `${x.label} · ${x.reduce_label}`), h('div', { key: 'v', style: { fontSize: 15, fontWeight: 700, fontFamily: MONO, color: i === 0 ? C.up : C.text } }, fixed(x.price)), h('div', { key: 's', style: { fontSize: 10.5, color: C.faint } }, `+${fixed(x.gain_pct)}% · 较成本 +${fixed(x.gain_from_cost_pct)}%`)])),
+            ]),
+            h('div', { key: 'adopt', style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } }, [
+              h('span', { key: 'cur', style: { fontSize: 11, color: C.faint } }, `台账当前：止损 ${saved.stop_loss ? fixed(saved.stop_loss) : '未设'} · 止盈 ${saved.take_profit ? fixed(saved.take_profit) : '未设'}`),
+              h('div', { key: 'sp', style: { flex: 1 } }),
+              h(Btn, { key: 's', disabled: busy || stopAdopted, onClick: () => onAdopt(item, 'stop'), title: '把建议止损价写入台账（只改价位，不动现金）' }, stopAdopted ? '止损已采纳' : '采纳止损'),
+              h(Btn, { key: 't', disabled: busy || tpAdopted, onClick: () => onAdopt(item, 'take'), title: '把第一目标价写入台账止盈价' }, tpAdopted ? '止盈已采纳' : '采纳止盈'),
+              h(Btn, { key: 'b', variant: 'primary', disabled: busy, onClick: () => onAdopt(item, 'both'), title: '把建议止损价与第一目标价写入台账' }, busy ? '写入中…' : '全部采纳到台账'),
+            ]),
           ]),
         ]),
-        h(Panel, { key: 'curve' }, [
-          h('div', { key: 't', style: { fontSize: 13, fontWeight: 700, marginBottom: 6 } }, '模拟收益曲线'),
-          curve.length === 0 ? h('div', { key: 'e', style: { fontSize: 12, color: C.faint } }, '暂无权益曲线数据；每次盘后追踪会记录一个权益点。')
-            : h('div', { key: 'c' }, [h(EquityChart, { key: 'chart', points: curve.map((p) => ({ date: p.trade_date, equity: p.equity })), height: 150 })]),
+        h('div', { key: 'more', style: { display: 'flex', alignItems: 'center', gap: 8, marginTop: 8 } }, [
+          h('button', { type: 'button', onClick: () => setOpen((x) => !x), style: { border: `1px solid ${C.border}`, background: C.bg2, color: C.dim, borderRadius: 4, fontSize: 11, padding: '2px 8px', cursor: 'pointer' } }, open ? '收起评分与依据 ▲' : '展开五维评分、依据与风险 ▼'),
+          item.kline_warning ? h('span', { style: { fontSize: 11, color: C.warn } }, `⚠ ${item.kline_warning}`) : null,
         ]),
-        showAdd ? h(ManualAddDialog, { key: 'add-dlg', t, onCancel: () => setShowAdd(false), onAdded: (value) => { setShowAdd(false); const p = value?.position; setNotice({ tone: 'ok', text: `已添加：${p?.name ?? ''} ${p?.code ?? ''} ${p?.shares ?? ''} 股 @ ${fixed(p?.avg_cost, 3)}；已纳入模拟持仓追踪池` }); onReload?.() } }) : null,
+        open ? h('div', { key: 'detail', style: { marginTop: 8, display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1.3fr)', gap: 12, alignItems: 'start' } }, [
+          h('div', { key: 'scores', style: { display: 'flex', flexDirection: 'column', gap: 6 } }, [
+            ...scoreRows.map(([label, val, max]) => h('div', { key: label, style: { display: 'flex', alignItems: 'center', gap: 8, fontSize: 11.5 } }, [
+              h('span', { key: 'l', style: { width: 62, color: C.dim, flexShrink: 0 } }, label),
+              h('div', { key: 'b', style: { flex: 1, display: 'flex' } }, h(Bar, { value: ((num(val) ?? 0) / max) * 100, color: (num(val) ?? 0) / max >= 0.6 ? C.accent : C.warn })),
+              h('span', { key: 'v', style: { width: 46, textAlign: 'right', fontFamily: MONO, color: C.text } }, `${val ?? 0}/${max}`),
+            ])),
+            h('div', { key: 'avg', style: { fontSize: 11, color: C.faint, lineHeight: 1.7, marginTop: 2 } }, `评分口径：趋势（均线位置/排列）30 · 量价动能（${'盘中看涨跌幅/量比/换手/日内位置；收盘看 5/20 日涨幅/20 日量比'}）20 · 相对强度（${'盘中相对上证；收盘 20 日涨幅'}）15 · 风险收益（计划加权盈亏比，按 30/40/30 减仓加权三档目标）20 · 持仓盈亏与纪律 15`),
+          ]),
+          h('div', { key: 'why', style: { display: 'flex', flexDirection: 'column', gap: 6 } }, [
+            h('div', { key: 'r', style: { display: 'flex', flexDirection: 'column', gap: 3 } }, [
+              h('div', { key: 't', style: { fontSize: 11.5, fontWeight: 700, color: C.accent } }, '依据'),
+              ...(item.reasons ?? []).map((x, i) => h('div', { key: i, style: { fontSize: 11.5, color: C.text, lineHeight: 1.6, paddingLeft: 8, borderLeft: `2px solid ${C.accentDim}` } }, x)),
+            ]),
+            h('div', { key: 'k', style: { display: 'flex', flexDirection: 'column', gap: 3 } }, [
+              h('div', { key: 't', style: { fontSize: 11.5, fontWeight: 700, color: C.warn } }, '风险提示'),
+              ...(item.risks ?? []).map((x, i) => h('div', { key: i, style: { fontSize: 11.5, color: C.dim, lineHeight: 1.6, paddingLeft: 8, borderLeft: '2px solid rgba(251,191,36,0.45)' } }, x)),
+            ]),
+          ]),
+        ]) : null,
+      ])
+    }
+
+    /** 持仓分析 tab: real holdings only; intraday vs close modes; auto refresh. */
+    function AnalysisView(props) {
+      const { t, dash, onReload } = props
+      const positions = Array.isArray(dash?.real_portfolio?.positions) ? dash.real_portfolio.positions : []
+      const [mode, setMode] = React.useState('auto')
+      const [auto, setAuto] = React.useState(true)
+      const [data, setData] = React.useState(null)
+      const [status, setStatus] = React.useState('loading')
+      const [error, setError] = React.useState(null)
+      const [adopting, setAdopting] = React.useState(null)
+      const [notice, setNotice] = React.useState(null)
+      const [expanded, setExpanded] = React.useState(true)
+      const seq = React.useRef(0)
+      const load = React.useCallback(async (m) => {
+        const ticket = ++seq.current
+        setStatus((prev) => (prev === 'ready' ? 'refreshing' : 'loading'))
+        setError(null)
+        try {
+          const r = await request('analysis', { mode: m ?? 'auto' }, { timeoutMs: 90000 })
+          if (ticket !== seq.current) return
+          setData(r); setStatus('ready')
+        } catch (e) {
+          if (ticket !== seq.current) return
+          setError(e?.message ?? String(e)); setStatus('error')
+        }
+      }, [])
+      React.useEffect(() => { load(mode) }, [load, mode, dash?.real_portfolio?.updated_at])
+      // auto refresh: 30s while the page is visible and auto is on; only when there are holdings.
+      React.useEffect(() => {
+        if (!auto || positions.length === 0) return undefined
+        const timer = window.setInterval(() => { if (document.visibilityState === 'visible') load(mode) }, 30000)
+        return () => window.clearInterval(timer)
+      }, [auto, mode, load, positions.length])
+      const adopt = async (item, which) => {
+        if (!item?.code) return
+        setAdopting(item.code); setNotice(null)
+        try {
+          const tp1 = item.take_profit_targets?.[0]?.price
+          const body = { code: item.code }
+          if (which === 'stop' || which === 'both') body.stop_loss = item.stop_loss
+          if (which === 'take' || which === 'both') body.take_profit = tp1
+          await request('real/update', body, { timeoutMs: 15000 })
+          const parts = []
+          if (body.stop_loss !== undefined) parts.push(`止损 ${fixed(body.stop_loss)}`)
+          if (body.take_profit !== undefined) parts.push(`止盈 ${fixed(body.take_profit)}`)
+          setNotice({ tone: 'ok', text: `已采纳 ${item.name || ''} ${item.code}：${parts.join('、')} 已写入真实持仓台账（仅记录价位，不自动下单）` })
+          await onReload?.()
+          load(mode)
+        } catch (e) { setNotice({ tone: 'error', text: `采纳失败：${e?.message ?? String(e)}` }) } finally { setAdopting(null) }
+      }
+      const phase = data?.phase ?? {}
+      const ov = data?.overview ?? {}
+      const mkt = data?.market ?? {}
+      const stale = data?.quote_stale === true
+      const quoteTime = data?.items?.find((x) => x?.quote?.quote_time)?.quote?.quote_time || '—'
+      const modeLabel = data?.mode_label ?? (mode === 'auto' ? '自动' : mode === 'intraday' ? '盘中实时' : '收盘综合')
+      const modeNote = data?.mode === 'intraday' ? '盘中口径：看当日涨跌/量比/换手/日内位置/相对上证，给当日可执行动作' : '收盘口径：看均线结构/趋势阶段/量价/20 日强度，给持仓管理与次日预案'
+      const tabBtn = (id, label) => h('button', { key: id, type: 'button', onClick: () => setMode(id), style: { border: `1px solid ${mode === id ? C.accent : C.border}`, background: mode === id ? C.accentSoft : C.bg2, color: mode === id ? C.accent : C.dim, borderRadius: 5, fontSize: 12, fontWeight: mode === id ? 700 : 500, padding: '4px 10px', cursor: 'pointer' } }, label)
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 } }, [
+        notice ? h('div', { key: 'notice', style: { display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: notice.tone === 'error' ? C.up : C.accent, background: notice.tone === 'error' ? 'rgba(248,113,113,0.08)' : C.accentSoft, border: `1px solid ${notice.tone === 'error' ? 'rgba(248,113,113,0.3)' : C.accentDim}`, borderRadius: 6, padding: '6px 10px' } }, [h('span', { key: 't' }, notice.text), h('button', { key: 'x', type: 'button', onClick: () => setNotice(null), style: { marginLeft: 'auto', border: 'none', background: 'transparent', color: C.dim, cursor: 'pointer', fontSize: 14 } }, '×')]) : null,
+        h(Panel, { key: 'bar', style: { padding: '10px 12px' } }, [
+          h('div', { key: 'row1', style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } }, [
+            h('span', { key: 't', style: { fontSize: 13, fontWeight: 700, color: C.accent } }, '✦ 持仓分析'),
+            h(Badge, { key: 'src', color: C.accent }, '仅分析真实持仓'),
+            h('span', { key: 'cnt', style: { fontSize: 11.5, color: C.dim } }, `持仓 ${positions.length} 只`),
+            h('div', { key: 'sp1', style: { width: 8 } }),
+            tabBtn('auto', '自动'), tabBtn('intraday', '盘中实时'), tabBtn('close', '收盘综合'),
+            h(Badge, { key: 'mode', color: data?.mode === 'intraday' ? C.accent : C.dim }, `${modeLabel} · ${phase.label ?? '—'} ${phase.time ?? ''}`),
+            stale ? h(Badge, { key: 'stale', color: C.warn }, '非当日实时 · 收盘口径') : null,
+            h('div', { key: 'sp', style: { flex: 1 } }),
+            h('label', { key: 'auto', title: '盘中每 30 秒自动刷新行情与分析', style: { display: 'flex', alignItems: 'center', gap: 4, fontSize: 11.5, color: C.dim, cursor: 'pointer' } }, [h('input', { key: 'c', type: 'checkbox', checked: auto, onChange: (e) => setAuto(e.target.checked) }), '自动刷新 30s']),
+            h(Btn, { key: 'rf', variant: 'primary', disabled: status === 'loading' || status === 'refreshing' || positions.length === 0, onClick: () => load(mode), title: '重新拉取实时行情并分析' }, status === 'loading' || status === 'refreshing' ? '分析中…' : '↻ 重新分析'),
+          ]),
+          h('div', { key: 'row2', style: { marginTop: 6, fontSize: 11, color: C.faint, lineHeight: 1.6 } }, `${modeNote} · 行情时间 ${quoteTime} · 生成于 ${String(data?.generated_at ?? '').replace('T', ' ').slice(0, 19)}`),
+        ]),
+        positions.length === 0 ? h(Notice, { key: 'empty', title: '暂无真实持仓可分析', body: '请先到「持仓」页添加真实持仓（或从追踪池加入），这里只分析你真实持有的股票，不分析追踪池与候选股。' }) : null,
+        error && !data ? h(Notice, { key: 'err', error: true, title: '持仓分析失败', body: error, onRetry: () => load(mode) }) : null,
+        !data && !error && positions.length > 0 ? h(Panel, { key: 'sk' }, [h('div', { key: 't', style: { fontSize: 12, color: C.dim, marginBottom: 8 } }, '正在拉取实时行情与日K指标，生成持仓分析…'), h(Skeleton, { key: 's', rows: 6 })]) : null,
+        data ? h('div', { key: 'cards', style: { display: 'flex', gap: 10, flexWrap: 'wrap' } }, [
+          h(Card, { key: 'mv', label: '持仓市值', value: `${money(ov.market_value)} 元`, color: C.text, sub: `成本 ${money(ov.cost_value)} 元 · 现金 ${money(ov.cash)} 元` }),
+          h(Card, { key: 'pnl', label: '浮动盈亏', value: `${(ov.pnl ?? 0) >= 0 ? '+' : ''}${money(ov.pnl)} 元`, color: toneOf(ov.pnl), sub: `持仓收益率 ${pct(ov.pnl_pct)} · 总资产 ${money(ov.total_assets)} 元` }),
+          h(Card, { key: 'pos', label: '仓位占比', value: `${fixed(ov.position_pct)}%`, color: C.accent, accent: true, sub: `仓位 ${ov.position_pct ?? 0}% · 盈 ${ov.winners ?? 0} / 亏 ${ov.losers ?? 0}` }),
+          h(Card, { key: 'score', label: '平均综合评分', value: ov.avg_score !== null && ov.avg_score !== undefined ? fixed(ov.avg_score, 1) : '—', color: C.accent, sub: `最高 ${ov.best ? `${ov.best.name} ${pct(ov.best.pnl_pct)}` : '—'} · 最低 ${ov.worst ? `${ov.worst.name} ${pct(ov.worst.pnl_pct)}` : '—'}` }),
+        ]) : null,
+        data ? h(Panel, { key: 'mkt', style: { padding: '8px 12px', display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', fontSize: 12 } }, [
+          h('span', { key: 'l', style: { color: C.faint, fontSize: 11 } }, '市场环境'),
+          h('span', { key: 'v', style: { color: mkt.allow_new_positions ? C.accent : C.warn, fontWeight: 700 } }, mkt.label ?? '—'),
+          h('span', { key: 's', style: { color: C.dim, fontFamily: MONO } }, mkt.score !== null && mkt.score !== undefined ? `评分 ${fixed(mkt.score, 1)}` : ''),
+          h('span', { key: 'a', style: { color: mkt.allow_new_positions ? C.accent : C.warn } }, mkt.allow_new_positions ? '允许新开仓' : '禁止新开仓 · 仅做持仓管理'),
+          h('span', { key: 'h', style: { color: C.faint, fontSize: 11, marginLeft: 'auto' } }, `${mkt.headline ?? ''}${mkt.as_of ? ' · ' + mkt.as_of : ''}`),
+        ]) : null,
+        data && (data.alerts ?? []).length > 0 ? h(Panel, { key: 'alerts', style: { padding: '9px 12px' } }, [
+          h('div', { key: 't', style: { fontSize: 12, fontWeight: 700, marginBottom: 5 } }, `组合风险提示（${data.alerts.length} 条）`),
+          h('div', { key: 'l', style: { display: 'flex', flexDirection: 'column', gap: 4 } }, data.alerts.map((a, i) => h('div', { key: i, style: { fontSize: 12, color: a.level === 'danger' ? C.up : a.level === 'warn' ? C.warn : C.dim, lineHeight: 1.6, paddingLeft: 8, borderLeft: `2px solid ${a.level === 'danger' ? C.up : a.level === 'warn' ? C.warn : C.border}` } }, a.text))),
+        ]) : null,
+        data && (data.action_list ?? []).length > 0 ? h(Panel, { key: 'plan', style: { padding: '9px 12px' } }, [
+          h('div', { key: 'hd', style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6, flexWrap: 'wrap' } }, [
+            h('span', { key: 't', style: { fontSize: 12.5, fontWeight: 700 } }, `今日操作清单（按优先级）`),
+            ...Object.entries(data.action_counts ?? {}).map(([lbl, n]) => { const tone = (data.action_list.find((x) => x.action_label === lbl)?.tone) ?? 'dim'; return h(Badge, { key: lbl, color: ANALYSIS_TONE[tone] ?? C.dim }, `${lbl} ${n}`) }),
+          ]),
+          h('div', { key: 'tbl', style: { overflow: 'auto' } }, h('table', { style: { width: '100%', borderCollapse: 'collapse', fontSize: 12 } }, [
+            h('thead', { key: 'h' }, h('tr', {}, ['优先级', '股票', '操作意见', '综合评分', '现价', '盈亏', '建议止损', '一句话结论'].map((c, i) => h('th', { key: c, style: { textAlign: i >= 3 && i <= 6 ? 'right' : 'left', padding: '5px 6px', color: C.faint, fontWeight: 600, fontSize: 11, borderBottom: `1px solid ${C.borderStrong}`, whiteSpace: 'nowrap', background: C.bg2 } }, c)))),
+            h('tbody', { key: 'b' }, data.action_list.map((x, i) => h('tr', { key: x.code, style: { boxShadow: `inset 3px 0 0 ${ANALYSIS_TONE[x.tone] ?? C.dim}` } }, [
+              h('td', { key: 'i', style: td(C.faint) }, String(i + 1)), h('td', { key: 'n', style: td() }, [h('span', { key: 'c', style: { fontFamily: MONO, color: C.accent, marginRight: 6 } }, x.code), x.name]),
+              h('td', { key: 'a', style: td() }, h(Badge, { color: ANALYSIS_TONE[x.tone] ?? C.dim }, x.action_label)),
+              h('td', { key: 's', style: { ...td(C.text, 'right'), fontFamily: MONO } }, `${x.score ?? '—'} (${x.grade ?? '—'})`),
+              h('td', { key: 'p', style: { ...td(C.text, 'right'), fontFamily: MONO } }, fixed(x.price)), h('td', { key: 'pn', style: { ...td(toneOf(x.pnl_pct), 'right'), fontFamily: MONO } }, pct(x.pnl_pct)),
+              h('td', { key: 'sl', style: { ...td(C.warn, 'right'), fontFamily: MONO } }, fixed(x.stop_loss)),
+              h('td', { key: 'ol', style: { ...td(C.dim), whiteSpace: 'normal', lineHeight: 1.55, maxWidth: 460 } }, x.one_liner),
+            ]))),
+          ])),
+        ]) : null,
+        data && (data.items ?? []).length > 0 ? h('div', { key: 'items', style: { display: 'flex', flexDirection: 'column', gap: 10 } }, [
+          h('div', { key: 'h', style: { display: 'flex', alignItems: 'center', gap: 8 } }, [
+            h('span', { key: 't', style: { fontSize: 13, fontWeight: 700 } }, `逐股分析（${data.items.length} 只）`),
+            h('span', { key: 'h', style: { fontSize: 11, color: C.faint } }, '每只持仓给出操作意见、触发条件、建议止损/三档止盈、五维评分与依据；可把建议价位采纳到真实持仓台账'),
+          ]),
+          ...data.items.map((item) => h(AnalysisCard, { key: item.code, item, onAdopt: adopt, adopting })),
+        ]) : null,
+        data ? h('div', { key: 'disc', style: { fontSize: 11, color: C.faint, lineHeight: 1.65 } }, `⚠ ${data.disclaimer ?? ''} 盘中模式基于实时行情快照（行情时间 ${quoteTime}），收盘模式基于最近交易日收盘数据；盘中自动刷新间隔 30 秒，页面不可见时暂停。`) : null,
       ])
     }
 
@@ -1618,6 +2207,7 @@ window.__ModuleLoader__.load({
       { id: 'plans', label: '交易计划', key: 'vPlans' },
       { id: 'screen', label: '今日选股', key: 'vScreen' },
       { id: 'positions', label: '持仓', key: 'vPositions' },
+      { id: 'analysis', label: '持仓分析', key: 'vAnalysis' },
       { id: 'reports', label: '复盘报告', key: 'vReports' },
       { id: 'backtest', label: '回测验证', key: 'vBacktest' },
       { id: 'regime', label: '行业强度', key: 'vRegime' },
@@ -1833,6 +2423,7 @@ window.__ModuleLoader__.load({
         }
         if (view === 'plans') return h(PlansView, { t, dash: dash.data, pickedCode, onPick: (code) => setPickedCode(code) })
         if (view === 'positions') return h(PositionsView, { t, dash: dash.data, busy, onNav, onReload: () => dash.reload(), onRunTrack: () => startJob('track', {}, 'track') })
+        if (view === 'analysis') return h(AnalysisView, { t, dash: dash.data, onReload: () => dash.reload() })
         if (view === 'reports') return h(ReportsView, { t, dash: dash.data, reportName, reportData, reportStatus, inventory, onSelectReport: (name) => setReportName(name) })
         // reports view now lists alerts/backtest files too; contents are read via /report with the matching kind.
         if (view === 'backtest') return h(BacktestView, { dash: dash.data, picked: pickedBt, onPick: setPickedBt })

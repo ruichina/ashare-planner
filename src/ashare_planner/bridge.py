@@ -31,6 +31,8 @@ from typing import Any
 
 import pandas as pd
 
+from ashare_planner import position_analysis, position_levels
+
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
@@ -284,6 +286,258 @@ def _ledger_positions() -> list[dict[str, Any]]:
     return out
 
 
+def _real_portfolio_path() -> Path:
+    """真实持仓台账文件：项目内 data/portfolio/real_portfolio.json，可用环境变量覆盖（测试用）。"""
+    override = os.environ.get("ASHARE_REAL_PORTFOLIO_FILE")
+    if override:
+        return Path(override)
+    return _project_root() / "data" / "portfolio" / "real_portfolio.json"
+
+
+def _real_portfolio_view() -> dict[str, Any]:
+    from ashare_planner import real_portfolio
+
+    state, imported = real_portfolio.load_state(_real_portfolio_path())
+    return real_portfolio.view_state(state, _real_portfolio_path(), imported=imported)
+
+
+def _real_positions_for_ui(view: dict[str, Any]) -> list[dict[str, Any]]:
+    """把真实持仓整理成前端「我的持仓」表与操作建议使用的扁平结构（兼容旧 my_positions 字段）。"""
+    out: list[dict[str, Any]] = []
+    for p in view.get("positions") or []:
+        out.append({
+            "id": p.get("id"), "code": p.get("code"), "name": p.get("name"), "price": p.get("cost_price"), "cost_price": p.get("cost_price"),
+            "quantity": p.get("shares"), "shares": p.get("shares"), "last_price": p.get("last_price"),
+            "cost": p.get("cost_value"), "cost_value": p.get("cost_value"), "market_value": p.get("market_value"),
+            "pnl": p.get("pnl"), "pnl_pct": p.get("pnl_pct"), "weight_pct": p.get("weight_pct"),
+            "stop_loss": p.get("stop_loss"), "take_profit": p.get("take_profit"), "note": p.get("note"),
+            "last_price_at": p.get("last_price_at"), "last_price_source": p.get("last_price_source"),
+            "opened_at": p.get("opened_at"), "updated_at": p.get("updated_at"), "source": "real_portfolio",
+            "plan_id": p.get("plan_id"),
+        })
+    return out
+
+
+def action_real_portfolio(payload: dict[str, Any]) -> dict[str, Any]:
+    """读取真实持仓台账（现金 + 持仓，按现价重算市值/浮盈）。"""
+    return {"portfolio": _real_portfolio_view()}
+
+
+def action_real_add(payload: dict[str, Any]) -> dict[str, Any]:
+    """添加一只真实持仓（或对已有代码合并加仓，按加权平均成本）；不会改动现金。"""
+    from ashare_planner import real_portfolio
+
+    payload = dict(payload or {})
+    code = real_portfolio.normalize_code(payload.get("code"))
+    # 名称留空时补全：本地快照 → 实时行情（失败不影响写入）
+    if not str(payload.get("name") or "").strip():
+        try:
+            snap = action_search({"query": code}).get("items") or []
+            hit = next((x for x in snap if x.get("code") == code), None)
+            if hit:
+                payload["name"] = hit.get("name") or ""
+        except Exception:  # noqa: BLE001
+            pass
+    result = real_portfolio.add_position(_real_portfolio_path(), payload)
+    portfolio = result.pop("portfolio")
+    return {"ok": True, "merged": result.get("merged"), "position": result.get("position"), "portfolio": portfolio, "real_portfolio": portfolio}
+
+
+def action_real_update(payload: dict[str, Any]) -> dict[str, Any]:
+    """编辑真实持仓：股数、成本价、止损/止盈价、备注。"""
+    from ashare_planner import real_portfolio
+
+    result = real_portfolio.update_position(_real_portfolio_path(), payload)
+    portfolio = result.pop("portfolio")
+    return {"ok": True, "position": result.get("position"), "portfolio": portfolio, "real_portfolio": portfolio}
+
+
+def action_real_remove(payload: dict[str, Any]) -> dict[str, Any]:
+    """从真实持仓中删除一只（仅删除记录，不产生模拟成交）。"""
+    from ashare_planner import real_portfolio
+
+    result = real_portfolio.remove_position(_real_portfolio_path(), payload)
+    portfolio = result.pop("portfolio")
+    return {"ok": True, "removed": result.get("removed"), "portfolio": portfolio, "real_portfolio": portfolio}
+
+
+def action_real_cash(payload: dict[str, Any]) -> dict[str, Any]:
+    """手动设置真实账户的可用现金。"""
+    from ashare_planner import real_portfolio
+
+    result = real_portfolio.set_cash(_real_portfolio_path(), payload)
+    portfolio = result.pop("portfolio")
+    return {"ok": True, "portfolio": portfolio, "real_portfolio": portfolio}
+
+
+def action_real_refresh(payload: dict[str, Any]) -> dict[str, Any]:
+    """用实时行情（腾讯主源，新浪兜底）刷新真实持仓现价与浮盈。"""
+    from ashare_planner import real_portfolio
+
+    path = _real_portfolio_path()
+    state, imported = real_portfolio.load_state(path)
+    codes = [p["code"] for p in state.get("positions") or []]
+    quotes: dict[str, dict[str, Any]] = {}
+    quote_error = None
+    if codes:
+        service = _service()
+        try:
+            try:
+                quotes = service.tracker.fetch_latest_quote(codes, use_cache=False)
+            except Exception as exc:  # noqa: BLE001
+                quote_error = str(exc)[:160]
+        finally:
+            service.close()
+    result = real_portfolio.apply_quotes(path, quotes)
+    portfolio = result["portfolio"]
+    if quote_error and not quotes:
+        return {"ok": True, "updated": [], "failed": codes, "quote_error": quote_error, "portfolio": portfolio, "real_portfolio": portfolio}
+    return {"ok": True, "updated": result.get("updated") or [], "failed": result.get("failed") or [], "portfolio": portfolio, "real_portfolio": portfolio}
+
+
+def _fetch_indicators(service, code: str, count: int = 120) -> tuple[dict[str, Any], str | None]:
+    """取日K并计算指标（MA/ATR/20日高低/量比等）；失败返回 ({}, 错误说明)。"""
+    try:
+        bars = service.fetcher.fetch_daily_bars(code, count=count, use_cache=True)
+        if bars is None or len(bars) < 20:
+            return {}, "日K数据不足（<20 根）"
+        from ashare_planner.screener.v2_analysis import compute_v2_frame
+
+        df = compute_v2_frame(bars)
+        row = df.iloc[-1]
+        recent = df.tail(5)
+        amps = [((float(r["high"]) - float(r["low"])) / float(r["close"]) * 100.0) for _, r in recent.iterrows() if float(r["close"]) > 0 and float(r["high"]) >= float(r["low"])]
+        ind = {
+            "close": float(row["close"]), "ma5": _r(row["ma5"], 3), "ma10": _r(row["ma10"], 3), "ma20": _r(row["ma20"], 3), "ma60": _r(row["ma60"], 3),
+            "atr": _r(row["atr"], 3), "high_5": _r(row.get("high_5")), "high_10": _r(row.get("high_10")), "high_20": _r(row["high_20"]), "low_20": _r(row["low_20"]),
+            "high_60": _r(row.get("high_60")), "low_60": _r(row.get("low_60")),
+            "ret5": _r(row.get("ret5")), "ret20": _r(row["ret20"]), "volume_ratio": _r(row["volume_ratio_20"]),
+            "kline_date": str(row["date"])[:10] if "date" in df.columns else "",
+            "above_ma20": bool(row["close"] > row["ma20"]) if pd.notna(row["ma20"]) else None,
+            "ma_aligned": bool(row["ma5"] >= row["ma10"] >= row["ma20"]) if all(pd.notna(row[k]) for k in ("ma5", "ma10", "ma20")) else None,
+            "swing_pct": _r(sum(amps) / len(amps), 2) if amps else None,
+        }
+        return ind, None
+    except Exception as exc:  # noqa: BLE001
+        return {}, f"日K获取失败：{str(exc)[:100]}"
+
+
+def action_smart_levels(payload: dict[str, Any]) -> dict[str, Any]:
+    """为真实持仓（全部或指定 code）智能推荐止损价与三档止盈价。联网取实时行情+日K。"""
+    payload = payload or {}
+    only = str(payload.get("code") or "").strip()
+    if only:
+        only = _validate_code(only)
+    view = _real_portfolio_view()
+    positions = [p for p in view.get("positions") or [] if not only or p["code"] == only]
+    if not positions:
+        raise ValueError("真实持仓里没有可分析的股票" if only else "真实持仓为空，请先添加持仓")
+    service = _service()
+    try:
+        quotes: dict[str, dict[str, Any]] = {}
+        try:
+            quotes = service.tracker.fetch_latest_quote([p["code"] for p in positions], use_cache=False)
+        except Exception:  # noqa: BLE001
+            quotes = {}
+        items: list[dict[str, Any]] = []
+        for p in positions:
+            q = quotes.get(p["code"]) or {}
+            ind, err = _fetch_indicators(service, p["code"], 120)
+            item = position_levels.recommend_levels(p, price=_r(q.get("price")) if q else None, indicators=ind, quote=q)
+            if err:
+                item["kline_warning"] = err
+            items.append(item)
+        return {"items": items, "count": len(items), "generated_at": datetime.now().isoformat(timespec="seconds")}
+    finally:
+        service.close()
+
+
+def action_position_analysis(payload: dict[str, Any]) -> dict[str, Any]:
+    """持仓分析：只分析真实持仓台账里的股票，结合盘中实时/收盘数据给出操作意见与建议。
+
+    payload: {mode: 'auto'|'intraday'|'close', code?: 只分析一只}
+    """
+    payload = payload or {}
+    only = str(payload.get("code") or "").strip()
+    if only:
+        only = _validate_code(only)
+    view = _real_portfolio_view()
+    positions = [p for p in view.get("positions") or [] if not only or p["code"] == only]
+    phase = position_analysis.session_phase()
+    mode = position_analysis.resolve_mode(payload.get("mode"), phase)
+    service = _service()
+    try:
+        # 市场状态：复用最近一次运行的大盘环境（不额外联网拉全市场）
+        market: dict[str, Any] = {}
+        try:
+            conn = _db_conn(service)
+            latest = conn.execute("SELECT run_date, stats_json, regime_json FROM screen_runs ORDER BY run_date DESC LIMIT 1").fetchone()
+            if latest is not None:
+                latest_d = dict(latest)
+                market = _market_status(service, {"run_date": latest_d.get("run_date"), "stats": _load_json(latest_d.get("stats_json"), {}), "regime": _load_json(latest_d.get("regime_json"), {})}, service.config)
+        except Exception:  # noqa: BLE001
+            market = {}
+        items: list[dict[str, Any]] = []
+        index_chg = None
+        if positions:
+            codes = [p["code"] for p in positions]
+            quotes: dict[str, dict[str, Any]] = {}
+            quote_error = None
+            try:
+                df = service.fetcher.fetch_quotes(codes + ["sh000001"], use_cache=False)
+                for row in df.to_dict("records"):
+                    c = str(row.get("code") or "").zfill(6)
+                    px = _r(row.get("price"))
+                    if px is None or px <= 0:
+                        continue
+                    quotes[c] = {
+                        "price": px, "name": row.get("name"), "change_pct": _r(row.get("change_pct")), "prev_close": _r(row.get("prev_close")),
+                        "open": _r(row.get("open")), "high": _r(row.get("high")), "low": _r(row.get("low")), "amplitude": _r(row.get("amplitude")),
+                        "volume_ratio": _r(row.get("volume_ratio")), "turnover_rate": _r(row.get("turnover_rate")), "amount": row.get("amount"),
+                        "limit_up": _r(row.get("limit_up")), "limit_down": _r(row.get("limit_down")),
+                        "quote_time": str(row.get("quote_time") or ""), "source": row.get("source") or "", "fetched_at": str(row.get("fetched_at") or ""),
+                    }
+                sh = quotes.pop("000001", None) or quotes.pop("sh000001", None)
+                if sh:
+                    index_chg = _r(sh.get("change_pct"))
+                # 标记行情是否为当日数据（非交易时段/节假日返回的是最近交易日收盘，不能当“盘中实时”）
+                today = phase.get("date")
+                for _q in quotes.values():
+                    _q["is_today"] = bool(today and str(_q.get("quote_time") or "")[:10] == today)
+            except Exception as exc:  # noqa: BLE001
+                quote_error = str(exc)[:120]
+            for p in positions:
+                q = quotes.get(p["code"]) or {}
+                ind, err = _fetch_indicators(service, p["code"], 120)
+                # 做T参考（沿用 action_advice 的口径：近5日平均振幅、持股≥200）
+                t_extra: dict[str, Any] = {"t_ok": False, "t_plan": None, "t_reason": ""}
+                px = _r(q.get("price")) or _r(p.get("last_price")) or _r(p.get("cost_price")) or 0.0
+                swing = ind.get("swing_pct")
+                shares = int(p.get("shares") or 0)
+                if px > 0:
+                    if swing is not None and swing < 2.0:
+                        t_extra["t_reason"] = f"近 5 日平均振幅仅 {swing}%，日内价差不够覆盖手续费与滑点"
+                    elif shares < 200:
+                        t_extra["t_reason"] = f"持股 {shares} 股不足 200 股，拿不出 100 股做 T"
+                    else:
+                        use_swing = min(max(float(swing or 2.5), 1.2), 6.0)
+                        half = use_swing / 2.0
+                        t_shares = min(shares, int(shares // 3 // 100) * 100) or min(shares, 100)
+                        t_extra = {"t_ok": True, "t_plan": {"sell_price": _r(px * (1 + half / 100)), "buy_price": _r(px * (1 - half / 100)), "swing_pct": _r(use_swing), "t_shares": t_shares}, "t_reason": f"近 5 日平均振幅 {use_swing:.2f}%：高抛 {px * (1 + half / 100):.2f} / 回补 {px * (1 - half / 100):.2f}，用底仓 1/3（约 {t_shares} 股）做 T"}
+                item = position_analysis.analyze_position(p, quote=q, indicators=ind, mode=mode, index_chg=index_chg, t_extra=t_extra)
+                if err:
+                    item["kline_warning"] = err
+                if q:
+                    item["quote"]["is_today"] = bool(q.get("is_today"))
+                    item["quote"]["stale"] = not bool(q.get("is_today"))
+                if quote_error and not q:
+                    item["quote_error"] = quote_error
+                items.append(item)
+        return position_analysis.summarize_portfolio(view, items, mode, phase, market=market, generated_at=datetime.now().isoformat(timespec="seconds"))
+    finally:
+        service.close()
+
+
 def _validate_code(value: Any) -> str:
     code = str(value or "").strip()
     if not re.match(r"^\d{6}$", code):
@@ -520,7 +774,8 @@ def action_dashboard(payload: dict[str, Any]) -> dict[str, Any]:
             except Exception:  # noqa: BLE001
                 backtest = None
         cfg = service.config
-        my_positions = _ledger_positions()
+        real_portfolio = _real_portfolio_view()
+        my_positions = _real_positions_for_ui(real_portfolio)
         manual_positions = _manual_positions(service)
         market_status = _market_status(service, latest, cfg)
         for p in plans:
@@ -551,6 +806,7 @@ def action_dashboard(payload: dict[str, Any]) -> dict[str, Any]:
                 "account": status["stats"],
                 "market_status": market_status,
                 "my_positions": [{k: p.get(k) for k in ("code", "name", "price", "quantity", "last_price", "pnl", "pnl_pct")} for p in my_positions],
+                "real_portfolio": real_portfolio,
                 "manual_positions": manual_positions,
                 "plans": compact_plans,
                 "positions": compact_positions,
@@ -576,6 +832,7 @@ def action_dashboard(payload: dict[str, Any]) -> dict[str, Any]:
             "positions": positions,
             "manual_positions": manual_positions,
             "my_positions": my_positions,
+            "real_portfolio": real_portfolio,
             "market_status": market_status,
             "events": events,
             "trades": status["trades"],
@@ -799,7 +1056,7 @@ def action_advice(payload: dict[str, Any]) -> dict[str, Any]:
         kind = str(payload.get("kind") or "")
         manual = _manual_positions(service)
         paper = service.storage.get_positions("holding")
-        ledger = _ledger_positions()
+        ledger = _real_positions_for_ui(_real_portfolio_view())
         if payload.get("plan_id"):
             for p in manual:
                 if p["plan_id"] == payload["plan_id"]:
@@ -814,7 +1071,7 @@ def action_advice(payload: dict[str, Any]) -> dict[str, Any]:
             if kind == "ledger" or (not kind and any(l["code"] == code for l in ledger)):
                 for l in ledger:
                     if l["code"] == code:
-                        pos = {"code": l["code"], "name": l["name"], "avg_cost": l["price"], "shares": l["quantity"], "stop_loss_price": None, "plan_id": None, "manual": False, "kind": "ledger"}
+                        pos = {"code": l["code"], "name": l["name"], "avg_cost": l["price"], "shares": l["quantity"], "stop_loss_price": l.get("stop_loss"), "plan_id": l.get("id"), "manual": False, "kind": "ledger"}
                         kind = "ledger"; break
             if pos is None and kind in ("", "manual"):
                 for p in manual:
@@ -843,6 +1100,7 @@ def action_advice(payload: dict[str, Any]) -> dict[str, Any]:
                 ind = {
                     "close": float(row["close"]), "ma5": _r(row["ma5"], 3), "ma10": _r(row["ma10"], 3), "ma20": _r(row["ma20"], 3), "ma60": _r(row["ma60"], 3),
                     "atr": _r(row["atr"], 3), "atr_pct": _r(float(row["atr"]) / float(row["close"]) * 100.0, 2) if pd.notna(row["atr"]) and row["close"] else None,
+                    "high_5": _r(row.get("high_5")), "high_10": _r(row.get("high_10")),
                     "high_20": _r(row["high_20"]), "low_20": _r(row["low_20"]), "high_60": _r(row["high_60"]),
                     "ret20": _r(row["ret20"]), "ret5": _r(row["ret5"]), "volume_ratio": _r(row["volume_ratio_20"]),
                     "kline_date": str(row["date"])[:10] if "date" in df.columns else "",
@@ -1095,6 +1353,14 @@ ACTIONS = {
     "manual_remove": action_manual_remove,
     "search": action_search,
     "quote": action_quote,
+    "real_portfolio": action_real_portfolio,
+    "real_add": action_real_add,
+    "real_update": action_real_update,
+    "real_remove": action_real_remove,
+    "real_cash": action_real_cash,
+    "real_refresh": action_real_refresh,
+    "smart_levels": action_smart_levels,
+    "position_analysis": action_position_analysis,
 }
 
 

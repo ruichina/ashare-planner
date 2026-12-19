@@ -196,9 +196,11 @@ export function apply(ctx, config) {
       name: 'planner_dashboard',
       description:
         '选股工作台总览（只读）：返回本地选股系统的最新选股运行（交易日、策略、市场环境、主线行业、筛选漏斗、候选/可执行数量）、'
-        + '模拟账户（初始资金/现金/权益/收益率/胜率）、全部交易计划（触发价、止损、三档止盈、建议仓位、是否可执行）、'
-        + '模拟持仓追踪状态、报告列表、回测摘要与当前配置。所有数字来自原 Python 选股引擎的 SQLite 与导出文件，模型不需要也不应自行计算。'
-        + '想深入某次运行的候选明细用 planner_run_detail；想看实时市场与行业强度用 planner_regime。',
+        + '用户真实持仓台账 real_portfolio（可用现金 cash、持仓列表、总资产 total_assets、浮动盈亏，数据来自本机真实持仓文件，不是模拟数据）、'
+        + '独立的模拟追踪账户 account（仅用于策略回测追踪）、全部交易计划（触发价、止损、三档止盈、建议仓位、是否可执行）、'
+        + '追踪池状态、报告列表、回测摘要与当前配置。所有数字来自原 Python 选股引擎的 SQLite/台账文件与导出文件，模型不需要也不应自行计算。'
+        + '想深入某次运行的候选明细用 planner_run_detail；想看实时市场与行业强度用 planner_regime；'
+        + '要查看或修改真实持仓/现金用 real_portfolio_view / real_portfolio_add / real_portfolio_update / real_portfolio_set_cash。',
       parameters: { type: 'object', properties: {}, additionalProperties: false },
       output: {
         schema: {
@@ -329,8 +331,8 @@ export function apply(ctx, config) {
     register({
       name: 'planner_status',
       description:
-        '查看模拟账户与交易计划概况（等同 main.py --action status）：模拟账户统计（初始资金、现金、持仓市值、总权益、收益率、已实现/浮动盈亏、胜率、持仓/观察计数）、'
-        + '全部计划、模拟成交流水与每日权益曲线。只读，不联网。',
+        '查看模拟追踪账户与交易计划概况（等同 main.py --action status）：模拟账户统计（初始资金、现金、持仓市值、总权益、收益率、已实现/浮动盈亏、胜率、持仓/观察计数）、'
+        + '全部计划、模拟成交流水与每日权益曲线。注意：这是策略回测用的模拟追踪账户，不是用户的真实持仓；真实持仓请用 real_portfolio_view。只读，不联网。',
       parameters: { type: 'object', properties: {}, additionalProperties: false },
       output: {
         schema: { type: 'object', additionalProperties: true, properties: { ...baseProps } },
@@ -378,10 +380,197 @@ export function apply(ctx, config) {
       },
     })
 
+    const realOutput = {
+      schema: { type: 'object', additionalProperties: true, properties: { ...baseProps } },
+      render: renderJson,
+    }
+
+    register({
+      name: 'real_portfolio_view',
+      description:
+        '读取用户真实持仓台账（不是模拟账户）：可用现金 cash、持仓列表（代码/名称/成本价 cost_price/股数 shares/现价 last_price/市值 market_value/浮动盈亏 pnl 与 pnl_pct/止损止盈/备注）、'
+        + '持仓市值合计 market_value、浮动盈亏合计 pnl、总资产 total_assets（现金 + 市值）、仓位占比 position_pct。只读、不联网。',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+      output: realOutput,
+      timeoutMs: 30000,
+      execute: async (_args, exec) => {
+        try {
+          return { ok: true, ...(await call('real_portfolio', {}, { timeoutMs: 25000, signal: exec?.signal })) }
+        } catch (error) {
+          return failureEnvelope(error, 'REAL_PORTFOLIO_FAILED')
+        }
+      },
+    })
+
+    register({
+      name: 'real_portfolio_add',
+      description:
+        '向真实持仓台账添加一只股票（同一代码再次添加会按加权平均成本合并加仓，累加股数）。只记录真实持仓，不会改动现金、不会产生模拟成交。'
+        + 'code 为 6 位数字；shares 为正整数；cost_price 为成本价（元）；stop_loss/take_profit/note 可选。',
+      parameters: {
+        type: 'object',
+        properties: {
+          code: { type: 'string', description: '6 位股票代码，如 "002268"。' },
+          name: { type: 'string', description: '可选：股票名称，留空自动用本地快照/行情补全。' },
+          shares: { type: 'number', description: '持股数（正整数，单位：股）。' },
+          cost_price: { type: 'number', description: '成本价（元/股，大于 0）。' },
+          stop_loss: { type: 'number', description: '可选：止损价（元）。' },
+          take_profit: { type: 'number', description: '可选：止盈价（元）。' },
+          note: { type: 'string', description: '可选：备注。' },
+        },
+        required: ['code', 'shares', 'cost_price'],
+        additionalProperties: false,
+      },
+      output: realOutput,
+      timeoutMs: 40000,
+      execute: async (args, exec) => {
+        try {
+          return { ok: true, ...(await call('real_add', { code: args?.code, name: args?.name, shares: args?.shares, cost_price: args?.cost_price, stop_loss: args?.stop_loss, take_profit: args?.take_profit, note: args?.note, source: 'agent' }, { timeoutMs: 35000, signal: exec?.signal })) }
+        } catch (error) {
+          return failureEnvelope(error, 'REAL_ADD_FAILED')
+        }
+      },
+    })
+
+    register({
+      name: 'real_portfolio_update',
+      description:
+        '修改真实持仓台账中的一条记录（按 6 位 code 定位）：可改 shares 股数、cost_price 成本价、stop_loss 止损价、take_profit 止盈价、note 备注；只传需要修改的字段；清除止损/止盈用 clear_stop_loss/clear_take_profit=true。不改动现金。',
+      parameters: {
+        type: 'object',
+        properties: {
+          code: { type: 'string', description: '6 位股票代码。' },
+          shares: { type: 'number', description: '可选：新的持股数（正整数）。' },
+          cost_price: { type: 'number', description: '可选：新的成本价（元）。' },
+          stop_loss: { type: 'number', description: '可选：新的止损价（元，大于 0）。' },
+          take_profit: { type: 'number', description: '可选：新的止盈价（元，大于 0）。' },
+          clear_stop_loss: { type: 'boolean', description: '可选：传 true 清除止损价。' },
+          clear_take_profit: { type: 'boolean', description: '可选：传 true 清除止盈价。' },
+          note: { type: 'string', description: '可选：备注。' },
+        },
+        required: ['code'],
+        additionalProperties: false,
+      },
+      output: realOutput,
+      timeoutMs: 30000,
+      execute: async (args, exec) => {
+        try {
+          const payload = { code: args?.code }
+          for (const k of ['shares', 'cost_price', 'stop_loss', 'take_profit', 'note']) if (args?.[k] !== undefined) payload[k] = args[k]
+          if (args?.clear_stop_loss === true) payload.stop_loss = null
+          if (args?.clear_take_profit === true) payload.take_profit = null
+          return { ok: true, ...(await call('real_update', payload, { timeoutMs: 25000, signal: exec?.signal })) }
+        } catch (error) {
+          return failureEnvelope(error, 'REAL_UPDATE_FAILED')
+        }
+      },
+    })
+
+    register({
+      name: 'real_portfolio_remove',
+      description: '从真实持仓台账删除一只股票（仅删除记录，不产生模拟成交、不影响现金）。code 为 6 位数字。',
+      parameters: {
+        type: 'object',
+        properties: { code: { type: 'string', description: '6 位股票代码。' } },
+        required: ['code'],
+        additionalProperties: false,
+      },
+      output: realOutput,
+      timeoutMs: 30000,
+      execute: async (args, exec) => {
+        try {
+          return { ok: true, ...(await call('real_remove', { code: args?.code }, { timeoutMs: 25000, signal: exec?.signal })) }
+        } catch (error) {
+          return failureEnvelope(error, 'REAL_REMOVE_FAILED')
+        }
+      },
+    })
+
+    register({
+      name: 'real_portfolio_set_cash',
+      description: '手动设置真实账户的可用现金余额（元，>= 0）。只保存现金数字，不会根据持仓自动扣款或回款。',
+      parameters: {
+        type: 'object',
+        properties: { cash: { type: 'number', description: '可用现金（元），不小于 0。' } },
+        required: ['cash'],
+        additionalProperties: false,
+      },
+      output: realOutput,
+      timeoutMs: 30000,
+      execute: async (args, exec) => {
+        try {
+          return { ok: true, ...(await call('real_cash', { cash: args?.cash }, { timeoutMs: 25000, signal: exec?.signal })) }
+        } catch (error) {
+          return failureEnvelope(error, 'REAL_CASH_FAILED')
+        }
+      },
+    })
+
+    register({
+      name: 'real_portfolio_refresh',
+      description: '用实时行情（腾讯主源，新浪兜底）刷新真实持仓台账中全部持仓的现价 last_price，并按现价重算市值、浮动盈亏、盈亏率与总资产。联网，约 1–10 秒。',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+      output: realOutput,
+      timeoutMs: 60000,
+      execute: async (_args, exec) => {
+        try {
+          return { ok: true, ...(await call('real_refresh', {}, { timeoutMs: 50000, signal: exec?.signal })) }
+        } catch (error) {
+          return failureEnvelope(error, 'REAL_REFRESH_FAILED')
+        }
+      },
+    })
+
+    register({
+      name: 'position_smart_levels',
+      description:
+        '为用户的真实持仓智能推荐止损价与三档止盈价（规则引擎：趋势阶段 + 浮盈档位 + MA5/MA10/成本移动止损 + 前高/ATR 压力位 + 分批减仓比例 + 盈亏比 + 依据与风险）。'
+        + '不传 code 分析全部真实持仓；联网取实时行情与日K（约 1–10 秒）。只给研究参考，不自动修改台账、不自动下单。',
+      parameters: {
+        type: 'object',
+        properties: { code: { type: 'string', description: '可选：只分析这一只 6 位代码；省略分析全部真实持仓。' } },
+        additionalProperties: false,
+      },
+      output: realOutput,
+      timeoutMs: 90000,
+      execute: async (args, exec) => {
+        try {
+          return { ok: true, ...(await call('smart_levels', args?.code ? { code: args.code } : {}, { timeoutMs: 85000, signal: exec?.signal })) }
+        } catch (error) {
+          return failureEnvelope(error, 'SMART_LEVELS_FAILED')
+        }
+      },
+    })
+
+    register({
+      name: 'position_analysis',
+      description:
+        '持仓分析（只分析真实持仓台账里的股票，不分析追踪池/候选股）：结合实时行情与日K指标，给出每只持仓的五维评分（趋势30/动能20/相对强度15/风险收益20/持仓盈亏15）、'
+        + '操作意见（止损/减仓/止盈/冲高回落/持有观察/可做T/观察）与触发条件、建议止损价与三档止盈价，以及组合级总览与操作清单。'
+        + 'mode: auto（按当前交易时段自动选 intraday 或 close）/ intraday（盘中实时口径）/ close（收盘综合口径）；code 可选只分析一只。联网约 1–10 秒。只给研究参考，不自动下单、不改台账。',
+      parameters: {
+        type: 'object',
+        properties: {
+          mode: { type: 'string', enum: ['auto', 'intraday', 'close'], description: '分析模式，默认 auto。' },
+          code: { type: 'string', description: '可选：只分析这一只 6 位代码。' },
+        },
+        additionalProperties: false,
+      },
+      output: realOutput,
+      timeoutMs: 90000,
+      execute: async (args, exec) => {
+        try {
+          return { ok: true, ...(await call('position_analysis', { mode: args?.mode || 'auto', ...(args?.code ? { code: args.code } : {}) }, { timeoutMs: 85000, signal: exec?.signal })) }
+        } catch (error) {
+          return failureEnvelope(error, 'POSITION_ANALYSIS_FAILED')
+        }
+      },
+    })
+
     return () => {
       for (const dispose of disposers.splice(0)) dispose?.()
     }
-  }, 'dsh-stock-planner: planner_dashboard, planner_run_detail, planner_regime, planner_run_screen, planner_track, planner_status, planner_report tools')
+  }, 'dsh-stock-planner: planner_* tools + real_portfolio_* tools + position_smart_levels + position_analysis')
 
   // Web API used by client.js. Registered on the authenticated Web channel so
   // it inherits the Host/Origin fence.
@@ -491,6 +680,39 @@ export function apply(ctx, config) {
 
     // Rule-based action advice for a holding or candidate: 建仓/加仓/做T/减仓/清仓/持有观察.
     route('/advice', async (body) => call('advice', { code: body?.code, plan_id: body?.plan_id, kind: body?.kind, cost: body?.cost, shares: body?.shares, stop: body?.stop }, { timeoutMs: 60000 }), { methods: ['POST'], timeoutMs: 65000 })
+
+    // Real portfolio ledger (the user's actual holdings + manually set cash). Stored in
+    // <root>/data/portfolio/real_portfolio.json; completely separate from the paper account.
+    route('/real/add', async (body, request) => {
+      rejectCrossSite(request)
+      return call('real_add', { code: body?.code, name: body?.name, shares: body?.shares, cost_price: body?.cost_price, stop_loss: body?.stop_loss, take_profit: body?.take_profit, note: body?.note, source: body?.source, plan_id: body?.plan_id }, { timeoutMs: 20000 })
+    }, { methods: ['POST'], timeoutMs: 25000 })
+
+    route('/real/update', async (body, request) => {
+      rejectCrossSite(request)
+      return call('real_update', { id: body?.id, code: body?.code, name: body?.name, shares: body?.shares, cost_price: body?.cost_price, stop_loss: body?.stop_loss, take_profit: body?.take_profit, note: body?.note }, { timeoutMs: 15000 })
+    }, { methods: ['POST'], timeoutMs: 20000 })
+
+    route('/real/remove', async (body, request) => {
+      rejectCrossSite(request)
+      return call('real_remove', { id: body?.id, code: body?.code }, { timeoutMs: 15000 })
+    }, { methods: ['POST'], timeoutMs: 20000 })
+
+    route('/real/cash', async (body, request) => {
+      rejectCrossSite(request)
+      return call('real_cash', { cash: body?.cash }, { timeoutMs: 15000 })
+    }, { methods: ['POST'], timeoutMs: 20000 })
+
+    route('/real/refresh', async (_body, request) => {
+      rejectCrossSite(request)
+      return call('real_refresh', {}, { timeoutMs: 45000 })
+    }, { methods: ['POST'], timeoutMs: 50000 })
+
+    // Smart stop-loss / take-profit recommendation for real positions (rule engine in Python).
+    route('/real/levels', async (body) => call('smart_levels', body?.code ? { code: body.code } : {}, { timeoutMs: 85000 }), { methods: ['POST'], timeoutMs: 90000 })
+
+    // Position analysis tab: real holdings only, intraday/close modes, live quotes + daily indicators.
+    route('/analysis', async (body) => call('position_analysis', { mode: body?.mode || 'auto', ...(body?.code ? { code: body.code } : {}) }, { timeoutMs: 85000 }), { methods: ['POST'], timeoutMs: 90000 })
 
     return () => {
       for (const dispose of disposers.splice(0)) dispose?.()
