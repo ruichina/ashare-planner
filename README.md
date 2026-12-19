@@ -46,6 +46,34 @@
 
 > **免责声明**：本项目仅用于个人研究与模拟追踪，不构成任何投资建议。免费行情接口存在延迟、限流与字段变更风险，实盘决策请以券商行情为准。默认只做模拟追踪，不自动下单。
 
+### V2.2 算法重构与回测对齐（2026-12-19）
+
+> 针对“追高滞后、高分跑输低分、回测与实盘割裂”三处痛点，按 大盘择时 → 板块/选股评分 → 交易计划风控 → 回测对齐与 IC 的顺序改造；全部为研发参数，需更大样本复核，不构成盈利承诺。
+
+| 模块 | 改动（代码位置） |
+|---|---|
+| 大盘择时 | `screener/market_context.py`：新增 `volume_ratio_5d`（全市场成交额 / 过去 5 日均额，<0.90 缩量则 `bull→range` 且禁止追高）、`broken_board_rate`（炸板率 >0.35 强制低吸）、`force_dip_only`（缩量 / 炸板潮 / 市场分 <60 或上涨占比 <45% 时全局禁止 breakout，仅允许回踩低吸） |
+| 板块去滞后 | `market_context.load_industries / sector_status`：取消“主力资金持续净流入”硬门槛（降级为 `strength_score` 加分项）；新增 `amount_share_slope`（今日成交额占比 / 5 日均值占比，1.0~1.5 满分）；`overheated`（上涨占比 >0.85 且连续 2 日涨幅榜前 3 → 次日禁止该板块 breakout） |
+| 选股评分 | `screener/mainline_leader.py`：形态分 `pullback 100 > early 85 > breakout 60`；`_rs_inverted_u` 倒 U 型 RS（分位 0.65~0.85 满分，>0.90 梯度扣分，`ret20 > 35%` 过热惩罚，超额加分封顶 ±10）；`v2_analysis.is_first_breakout` 仅首次平台突破（近 30 日无涨停且无 >7% 大阳线）才允许 breakout；修复 `target_price / resistances / distance_ma20_pct` 未透传给 TradePlanner 的缺陷 |
+| 交易计划/追踪 | `trade_planner/planner.py` + `tracker/simulator.py`：隔夜高开过滤（次日开盘涨幅 >2.5% 作废 breakout 追高触发价，转观察）；ATR 自适应移动止盈 `clamp(1.2×ATR%, 4%, 8%)`（浮盈 ≥15% 后收紧至 `max(3%, dd−1.5%)`） |
+| 回测对齐 | `backtest/engine.py::_run_v2_plans`：直接执行 TradePlanner v2 计划（触发价 / 低吸区间 / 止损 / 真实阻力分批止盈 / 隔夜高开过滤 / 持仓加仓 / 时间止损），T+1、涨停不追、跳空按开盘价、佣金万 2.5 + 过户费 + 印花税 + 滑点；`backtest/v2_backtest.py` 逐日重建市场/行业上下文（无未来函数）；`backtest/v2_legacy.py` 为 V2.1 旧评分口径只读参照 |
+| 因子检验 | `backtest/metrics.py::factor_ic_analysis / spearman_ic`：六个子维度（market/sector/rs/pattern/vp/rr）与 T+5 / T+10 超额收益的 Rank IC 及高−低分组差；`backtest/runner.py` 默认把策略 E 纳入回测并在 Markdown 报告输出 IC 表 |
+
+**回测对照命令**（报告输出到 `data/exports/backtest/v22_compare.md` / `v22_compare.json`，约 20 分钟）：
+
+```powershell
+.\.venv\Scripts\python.exe scripts\run_v22_compare.py            # BEFORE(V2.1) / AFTER(V2.2) / LIVE_STRICT / 宽松口径因子检验
+.\.venv\Scripts\python.exe scripts\run_v22_compare.py --quick    # 只跑 BEFORE/AFTER 默认校准
+.\.venv\Scripts\python.exe backtest.py run --hold 20 --folds 3   # 五策略（A/B/C/D + 策略E）报告 backtest_latest.md
+```
+
+**结果摘要（本地历史库 130 只 / 263 个交易日 / 2025-11-20 ~ 2026-12-18，详细表见报告）**：
+
+- 实盘原门槛（未校准，仅诊断）：BEFORE/AFTER 均 0 个可执行计划——130 只样本上真实阻力位距现价太近（盈亏比中位数约 0.16），`真实盈亏比≥1.5/2.0`、`期望收益≥0` 几乎无样本可通过。
+- 默认校准口径（BEFORE/AFTER 同一套门槛：rr≥0.25、EV≥−5%、止损≤15%、评分≥45）：BEFORE 候选 3 条 / 平仓 1 笔 / 胜率 100% / 收益 +0.62% / 回撤 0.35%；AFTER 候选 5 条 / 平仓 3 笔 / 胜率 33.33% / 收益 +0.03% / 回撤 0.94%。样本仅个位数，**不能据此判断新旧评分孰优**，只能验证“计划→成交→费用/T+1/止损止盈”链路已打通。
+- 研究用宽松口径（仅用于扩大因子检验样本，BEFORE/AFTER 相同）：BEFORE 18 条候选 / 5 笔平仓 / 胜率 20% / 收益 −1.01%；AFTER 27 条 / 8 笔 / 胜率 12.5% / 收益 −1.94%。因子 Rank IC（5 日 → 10 日，BEFORE→AFTER）：sector +0.24→+0.34、+0.23→+0.44；rr +0.32→+0.41、+0.24→+0.21；market −0.23→−0.20、−0.03→−0.03；rs +0.28→−0.38、−0.02→−0.44；pattern +0.00→−0.18、−0.54→−0.46；vp −0.21→−0.01、+0.17→+0.08。
+- **诚实结论**：新口径下板块与风险收益因子 IC 为正，但相对强度与形态因子 IC 仍为负、量价接近 0；样本量只有十几到二十几条，单期 IC 波动很大。**“高分跑输低分”并未被证明已彻底扭转**，需要在全市场股票池、多年数据上重新验证；回测对照代码与口径已固化，可复用。
+
 ## 一、快速开始
 
 环境：Windows + Python 3.12。本机 PATH 中没有可用的 `python` 命令，以下用项目内 `.venv`（已安装 PyYAML / requests / pandas / numpy / pytest 并已可编辑安装本项目）；如在新机器部署：

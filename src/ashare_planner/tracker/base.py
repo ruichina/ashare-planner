@@ -59,9 +59,31 @@ class PlanTracker:
             self.logger.warning("盘后行情拉取失败: %s", exc)
         return prices
 
+    def _fetch_quotes_detail(self, codes: list[str], use_cache: bool) -> dict[str, dict[str, Any]]:
+        """拉取行情明细（现价/开盘/最高/最低/昨收/涨幅/量比等），供 V2.2 隔夜高开过滤与做T判断使用。"""
+        if not codes or self.fetcher is None:
+            return {}
+        out: dict[str, dict[str, Any]] = {}
+        try:
+            df = self.fetcher.fetch_quotes(codes, use_cache=use_cache)
+            for row in df.to_dict("records"):
+                code = str(row.get("code", "")).zfill(6)
+                px = row.get("price")
+                try:
+                    px = float(px)
+                except (TypeError, ValueError):
+                    continue
+                if px <= 0:
+                    continue
+                out[code] = {k: row.get(k) for k in ("open", "high", "low", "prev_close", "change_pct", "volume_ratio", "turnover_rate", "amplitude", "amount", "source", "quote_time")} | {"price": px}
+        except Exception as exc:  # noqa: BLE001
+            self.logger.warning("行情明细拉取失败: %s", exc)
+        return out
+
     def run_daily(self, trade_date: str | None = None, *, prices: dict[str, float] | None = None, ma20: dict[str, float] | None = None,
-                  use_cache: bool = True) -> dict[str, Any]:
-        """执行一次盘后追踪。prices/ma20 可注入（测试或补数据）；否则自动拉取最新行情。"""
+                  use_cache: bool = True, quotes: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+        """执行一次盘后追踪。prices/ma20/quotes 可注入（测试或补数据）；否则自动拉取最新行情。
+        quotes（V2.2）：{code: {open, high, low, prev_close, change_pct, ...}}，用于隔夜高开过滤（开盘涨幅 > 2.5% 作废 breakout 追高触发价）。"""
         date = trade_date or datetime.now().strftime("%Y-%m-%d")
         plans = self.storage.get_active_plans()
         # 手动录入的模拟持仓（无交易计划）：也纳入每日追踪（止损/止盈/移动止盈检查）
@@ -76,6 +98,10 @@ class PlanTracker:
         codes = [p["code"] for p in plans]
         fetched = self._fetch_prices([c for c in codes if c not in injected], use_cache=use_cache) if plans else {}
         all_prices = {**fetched, **injected}
+        # V2.2 行情明细（含开盘/昨收）：调用方注入 quotes 优先；否则对需要判断的代码拉取一次明细
+        quote_map: dict[str, dict[str, Any]] = dict(quotes or {})
+        if not quote_map and self.fetcher is not None and plans:
+            quote_map = self._fetch_quotes_detail(codes, use_cache=use_cache)
         # 仅当调用方未提供 ma20 且计划未记录时，才尝试从日K补 MA20（失败不影响追踪）
         ma20_map = dict(ma20 or {})
         if not ma20 and self.fetcher is not None:
@@ -101,7 +127,7 @@ class PlanTracker:
             plan_ma20 = ma20_map.get(code)
             if plan_ma20 is None:
                 plan_ma20 = (plan.get("metrics") or {}).get("ma20")
-            events = self.trader.process(plan, float(px), date, ma20=plan_ma20)
+            events = self.trader.process(plan, float(px), date, ma20=plan_ma20, quote=quote_map.get(code))
             for ev in events:
                 ev["inserted"] = self.storage.add_event(ev)
             all_events.extend(events)

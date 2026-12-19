@@ -12,9 +12,25 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 import pandas as pd
+
+_ROOT = Path(__file__).resolve().parents[3]
+
+
+def _limit_pct(code: str, name: str) -> float:
+    """按板块/ST 返回涨停幅度（%）：主板 10、创业/科创 20、北交所 30、ST 5。"""
+    if "ST" in str(name or "").upper():
+        return 5.0
+    c = str(code or "").zfill(6)
+    if c.startswith(("300", "301", "688", "689")):
+        return 20.0
+    if c.startswith(("4", "8", "92")):
+        return 30.0
+    return 10.0
 
 # 新浪行业名称 -> 申万一级行业（腾讯行业榜 31 个行业）关键词映射（粗粒度，仅用于成分归属近似）
 SINA_TO_SW = {
@@ -76,9 +92,79 @@ class MarketContext:
         self.market_returns: dict[str, float] = {}
         self.notes: list[str] = []
 
+    # ---------- 量能 / 炸板率 / 情绪熔断 ----------
+    def _turnover_history_path(self) -> Path:
+        cache_dir = Path((self.config.get("paths", {}) or {}).get("cache_dir") or "data/cache")
+        if not cache_dir.is_absolute():
+            cache_dir = _ROOT / cache_dir
+        return cache_dir / "market_turnover_history.json"
+
+    def _volume_ratio_5d(self, today_amount: float, history: list[float] | None = None, record: bool = True) -> tuple[float | None, list[float]]:
+        """全市场总成交额 / 过去 5 日平均成交额。历史来自本地滚动文件；缺失则返回 None（不伪造）。"""
+        if today_amount <= 0:
+            return None, []
+        if history is None:
+            try:
+                raw = json.loads(self._turnover_history_path().read_text(encoding="utf-8"))
+                history = [float(x.get("amount") if isinstance(x, dict) else x) for x in raw if (x.get("amount") if isinstance(x, dict) else x)]
+            except Exception:  # noqa: BLE001
+                history = []
+        prev = [float(x) for x in history if float(x) > 0][-5:]
+        ratio = round(today_amount / (sum(prev) / len(prev)), 3) if len(prev) >= 1 else None
+        # 仅在真实运行时记录（pytest 下不写文件，避免测试污染本地缓存）
+        if record and not __import__("os").environ.get("PYTEST_CURRENT_TEST"):
+            try:
+                path = self._turnover_history_path()
+                path.parent.mkdir(parents=True, exist_ok=True)
+                rows = []
+                try:
+                    raw = json.loads(path.read_text(encoding="utf-8"))
+                    rows = [r for r in raw if isinstance(r, dict)]
+                except Exception:  # noqa: BLE001
+                    rows = []
+                today = datetime.now().strftime("%Y-%m-%d")
+                rows = [r for r in rows if r.get("date") != today]
+                rows.append({"date": today, "amount": round(float(today_amount), 2)})
+                path.write_text(json.dumps(rows[-30:], ensure_ascii=False), encoding="utf-8")
+            except Exception:  # noqa: BLE001
+                pass
+        return ratio, prev
+
+    @staticmethod
+    def _broken_board_rate(df: pd.DataFrame) -> tuple[float | None, dict[str, int]]:
+        """短线炸板率 = (最高触及涨停但收盘未封板) / (所有触及涨停的股票)。
+
+        优先用快照的 high + limit_up（或 prev_close 推算涨停价）；快照缺少 high 字段时返回 None。
+        """
+        if df is None or df.empty or "high" not in df.columns:
+            return None, {"touched": 0, "broken": 0, "sealed": 0}
+        high = pd.to_numeric(df["high"], errors="coerce")
+        close = pd.to_numeric(df.get("price"), errors="coerce")
+        codes = df["code"].astype(str).str.zfill(6)
+        names = df.get("name", pd.Series([""] * len(df), index=df.index)).astype(str)
+        if "limit_up" in df.columns and pd.to_numeric(df["limit_up"], errors="coerce").notna().any():
+            limit_price = pd.to_numeric(df["limit_up"], errors="coerce")
+        elif "prev_close" in df.columns:
+            prev = pd.to_numeric(df["prev_close"], errors="coerce")
+            pct = pd.Series([_limit_pct(c, n) for c, n in zip(codes, names)], index=df.index)
+            limit_price = (prev * (1.0 + pct / 100.0)).round(2)
+        else:
+            return None, {"touched": 0, "broken": 0, "sealed": 0}
+        valid = high.notna() & close.notna() & limit_price.notna() & (limit_price > 0)
+        touched = valid & (high >= limit_price * 0.999)
+        sealed = touched & (close >= limit_price * 0.999)
+        broken = touched & ~sealed
+        touched_n = int(touched.sum())
+        if touched_n <= 0:
+            return 0.0, {"touched": 0, "broken": 0, "sealed": 0}
+        broken_n = int(broken.sum())
+        return round(broken_n / touched_n, 4), {"touched": touched_n, "broken": broken_n, "sealed": int(sealed.sum())}
+
     # ---------- 市场环境 ----------
-    def load_market(self, snapshot: pd.DataFrame | None = None) -> dict[str, Any]:
-        """计算市场环境：指数状态（相对MA20/MA60、当日涨跌）+ 全市场广度（涨跌家数/涨跌停/成交额）。"""
+    def load_market(self, snapshot: pd.DataFrame | None = None, *, turnover_history: list[float] | None = None,
+                    record_history: bool = True) -> dict[str, Any]:
+        """计算市场环境：指数状态（相对MA20/MA60、当日涨跌）+ 全市场广度（涨跌家数/涨跌停/成交额）
+        + 量能过滤（全市场成交额 / 过去5日均额）+ 短线炸板率 + 情绪熔断（force_dip_only）。"""
         if self.market:
             return self.market
         result: dict[str, Any] = {"quality": "ok", "issues": []}
@@ -120,17 +206,22 @@ class MarketContext:
             df = snapshot
             chg = pd.to_numeric(df.get("change_pct"), errors="coerce") if "change_pct" in df.columns else pd.Series(dtype=float)
             up = int((chg > 0).sum()); down = int((chg < 0).sum()); flat = int((chg == 0).sum())
-            # 涨停/跌停近似：主板 ±10%（≥9.8）、创业板/科创板 ±20%（≥19.8），ST 略；用名称/代码粗略判定
+            # 涨停/跌停：按板块分别判定（主板 10%、创业/科创 20%、北交所 30%、ST 5%），阈值留 0.2% 容差
             codes = df["code"].astype(str).str.zfill(6)
-            is_20 = codes.str.startswith(("300", "301", "688", "689"))
-            limit_up = int(((~is_20) & (chg >= 9.8)).sum() + (is_20 & (chg >= 19.8)).sum())
-            limit_down = int(((~is_20) & (chg <= -9.8)).sum() + (is_20 & (chg <= -19.8)).sum())
+            names = df.get("name", pd.Series([""] * len(df), index=df.index)).astype(str)
+            lim_pct = pd.Series([_limit_pct(c, n) for c, n in zip(codes, names)], index=df.index)
+            limit_up = int((chg >= lim_pct - 0.2).sum())
+            limit_down = int((chg <= -(lim_pct - 0.2)).sum())
             if "amount" in df.columns:
                 total_amount = float(pd.to_numeric(df["amount"], errors="coerce").fillna(0).sum())
         total = max(1, up + down + flat)
+        broken_rate, broken_stats = self._broken_board_rate(snapshot if snapshot is not None else pd.DataFrame())
+        volume_ratio_5d, turnover_prev = self._volume_ratio_5d(total_amount, history=turnover_history, record=record_history)
         result["breadth"] = {"up": up, "down": down, "flat": flat, "up_ratio": round(up / total, 4),
                              "advance_decline_ratio": round(up / max(1, down), 3), "limit_up": limit_up, "limit_down": limit_down,
-                             "total_amount_yi": round(total_amount / 1e8, 1), "total_stocks": total}
+                             "total_amount_yi": round(total_amount / 1e8, 1), "total_stocks": total,
+                             "volume_ratio_5d": volume_ratio_5d, "turnover_prev5": [round(x / 1e8, 1) for x in turnover_prev],
+                             "broken_board_rate": broken_rate, **broken_stats}
         # 3) 指数趋势一致性
         valid = [x for x in indices if x.get("above_ma20") is not None]
         above_cnt = sum(1 for x in valid if x["above_ma20"])
@@ -175,13 +266,75 @@ class MarketContext:
             result["quality"] = "missing"
         result["allow_long"] = bool(allow)
         result["block_reasons"] = reasons
-        result["regime"] = "bull" if (allow and score >= 70) else ("range" if allow else "weak")
+        regime = "bull" if (allow and score >= 70) else ("range" if allow else "weak")
+        # ---------- 量能过滤 / 炸板率 / 情绪熔断（V2.2） ----------
+        mcfg = self.mcfg or {}
+        min_vol_ratio = float(mcfg.get("min_volume_ratio_5d", 0.90))
+        max_broken = float(mcfg.get("max_broken_board_rate", 0.35))
+        dip_reasons: list[str] = []
+        # 1) 缩量市场：全市场成交额 / 过去 5 日均额 < 0.90 → 强制降级市场状态，禁止 breakout 追高
+        shrunk = volume_ratio_5d is not None and volume_ratio_5d < min_vol_ratio
+        if shrunk:
+            if regime == "bull":
+                regime = "range"
+            dip_reasons.append(f"量能过滤：全市场成交额为近 5 日均额的 {volume_ratio_5d:.2f} 倍（< {min_vol_ratio:g}），缩量市场，禁止突破追高")
+        # 2) 短线炸板率 > 0.35 → 情绪退潮 / 炸板潮，强制低吸
+        if broken_rate is not None and broken_rate > max_broken:
+            dip_reasons.append(f"情绪退潮：炸板率 {broken_rate:.0%}（> {max_broken:.0%}），强制所有买入计划转为低吸模式")
+        # 3) 大盘处于震荡偏弱状态（允许做多但市场分偏低 / 上涨占比偏低）
+        if allow and (score < float(mcfg.get("dip_only_score_below", 60.0)) or breadth["up_ratio"] < float(mcfg.get("dip_only_up_ratio_below", 0.45))):
+            dip_reasons.append(f"大盘震荡偏弱（市场分 {score:.1f}，上涨占比 {breadth['up_ratio']:.0%}），禁止突破追高，只做回踩低吸")
+        result["allow_long"] = bool(allow)
+        result["block_reasons"] = reasons
+        result["regime"] = regime
+        result["volume_ratio_5d"] = volume_ratio_5d
+        result["broken_board_rate"] = broken_rate
+        result["broken_board_stats"] = broken_stats
+        result["force_dip_only"] = bool(dip_reasons)
+        result["dip_only_reasons"] = dip_reasons
+        extra = ""
+        if volume_ratio_5d is not None:
+            extra += f"，量能比(5日) {volume_ratio_5d:.2f}"
+        if broken_rate is not None:
+            extra += f"，炸板率 {broken_rate:.0%}"
+        if dip_reasons:
+            extra += "；" + "；".join(dip_reasons)
         result["summary"] = (f"指数：{bm['name'] if bm else '缺失'} {bm.get('change_pct', 0):+.2f}% 站上MA20={bm.get('above_ma20')}；"
-                             f"全市场涨/跌 {breadth['up']}/{breadth['down']}（上涨占比 {breadth['up_ratio']:.0%}），涨停 {breadth['limit_up']}、跌停 {breadth['limit_down']}") if bm else "指数数据缺失"
+                             f"全市场涨/跌 {breadth['up']}/{breadth['down']}（上涨占比 {breadth['up_ratio']:.0%}），涨停 {breadth['limit_up']}、跌停 {breadth['limit_down']}{extra}") if bm else "指数数据缺失"
         self.market = result
         return result
 
     # ---------- 行业主线 ----------
+    def _sector_heat_path(self) -> Path:
+        cache_dir = Path((self.config.get("paths", {}) or {}).get("cache_dir") or "data/cache")
+        if not cache_dir.is_absolute():
+            cache_dir = _ROOT / cache_dir
+        return cache_dir / "sector_heat_history.json"
+
+    def _load_heat_history(self) -> list[dict[str, Any]]:
+        try:
+            raw = json.loads(self._sector_heat_path().read_text(encoding="utf-8"))
+            return [x for x in raw if isinstance(x, dict)] if isinstance(raw, list) else []
+        except Exception:  # noqa: BLE001
+            return []
+
+    def _save_heat_snapshot(self, rows: list[dict[str, Any]]) -> None:
+        if __import__("os").environ.get("PYTEST_CURRENT_TEST"):
+            return
+        try:
+            path = self._sector_heat_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            history = self._load_heat_history()
+            today = datetime.now().strftime("%Y-%m-%d")
+            history = [h for h in history if h.get("date") != today]
+            history.append({
+                "date": today,
+                "industries": {str(r.get("name")): {"turnover": float(r.get("turnover") or 0.0), "zdf": float(r.get("zdf") or 0.0)} for r in rows},
+            })
+            path.write_text(json.dumps(history[-10:], ensure_ascii=False), encoding="utf-8")
+        except Exception:  # noqa: BLE001
+            pass
+
     def load_industries(self) -> list[dict[str, Any]]:
         if self.industries:
             return self.industries
@@ -194,11 +347,14 @@ class MarketContext:
             rows = []
         # 基准收益（沪深300 的 5/20/60 日涨幅，用于相对强度）；用指数日K计算
         self.market_returns = self._index_returns("sh000300")
+        history = self._load_heat_history()
+        prev_days = [h for h in history if h.get("date") != datetime.now().strftime("%Y-%m-%d")][-5:]
+        total_turnover = sum(float(r.get("turnover") or 0.0) for r in rows) or 0.0
         for r in rows:
             r["rs_5d"] = round(float(r.get("zdf_d5") or 0.0) - self.market_returns.get("ret5", 0.0), 2)
             r["rs_20d"] = round(float(r.get("zdf_d20") or 0.0) - self.market_returns.get("ret20", 0.0), 2)
             r["rs_60d"] = round(float(r.get("zdf_d60") or 0.0) - self.market_returns.get("ret60", 0.0), 2)
-            # 资金持续性：主力净流入为正，且 5 日主力净流入也为正
+            # 资金持续性：主力净流入为正，且 5 日主力净流入也为正（仅作评分加分项，不再作为硬门槛）
             r["main_net_inflow"] = float(r.get("zljlr") or 0.0)   # 单位：万元
             r["main_net_inflow_5d"] = float(r.get("zljlr_d5") or 0.0)
             r["fund_positive_days"] = int(bool(r["main_net_inflow"] > 0)) + int(bool(r["main_net_inflow_5d"] > 0))
@@ -207,17 +363,65 @@ class MarketContext:
             up_n, total_n = self._parse_zgb(zgb)
             r["up_count"], r["stock_count"] = up_n, total_n
             r["up_ratio"] = round(up_n / total_n, 4) if total_n > 0 else None
+            # 板块成交额占比与 5 日均值的变化率（资金虹吸斜率）：today_share / ma5_share
+            today_share = (float(r.get("turnover") or 0.0) / total_turnover) if total_turnover > 0 else None
+            r["turnover_share"] = round(today_share, 6) if today_share is not None else None
+            prev_shares = []
+            for h in prev_days:
+                inds = h.get("industries") or {}
+                tot = sum(float(v.get("turnover") or 0.0) for v in inds.values() if isinstance(v, dict))
+                item = inds.get(str(r.get("name")))
+                if tot > 0 and isinstance(item, dict) and float(item.get("turnover") or 0.0) > 0:
+                    prev_shares.append(float(item["turnover"]) / tot)
+            if today_share is not None and prev_shares:
+                ma5 = sum(prev_shares[-5:]) / len(prev_shares[-5:])
+                r["amount_share_ma5"] = round(ma5, 6)
+                r["amount_share_slope"] = round(today_share / ma5, 3) if ma5 > 0 else None
+            else:
+                r["amount_share_ma5"] = None
+                r["amount_share_slope"] = None
         # 行业强度评分（0-100）：当日涨幅(10%)、5日相对强度(20%)、20日相对强度(25%)、广度(20%)、资金(25%)
+        # V2.2：资金只作加分项（不再硬门槛）；新增“成交额虹吸斜率”资金刚流入加分（权重 10%，从资金项中分出）
         for r in rows:
             s_today = max(0.0, min(1.0, (float(r.get("zdf") or 0.0) + 1.0) / 3.0))
             s_rs5 = max(0.0, min(1.0, (float(r.get("rs_5d") or 0.0) + 3.0) / 6.0))
             s_rs20 = max(0.0, min(1.0, (float(r.get("rs_20d") or 0.0) + 5.0) / 12.0))
             s_up = float(r.get("up_ratio") or 0.0)
             s_fund = 0.5 * (1.0 if r["main_net_inflow"] > 0 else 0.0) + 0.5 * (1.0 if r["main_net_inflow_5d"] > 0 else 0.0)
-            r["strength_score"] = round(100.0 * (0.10 * s_today + 0.20 * s_rs5 + 0.25 * s_rs20 + 0.20 * s_up + 0.25 * s_fund), 2)
+            slope = r.get("amount_share_slope")
+            # 斜率在 1.0~1.5 区间给满分（资金刚启动流入），>1.5 视为已过热（扣分），<1.0 逐步减分
+            if slope is None:
+                # 无历史成交额占比可比（首次运行/缓存缺失）：不惩罚，资金项维持原 25% 权重
+                r["strength_score"] = round(100.0 * (0.10 * s_today + 0.20 * s_rs5 + 0.25 * s_rs20 + 0.20 * s_up + 0.25 * s_fund), 2)
+                continue
+            if slope <= 1.0:
+                s_share = max(0.0, (slope - 0.8) / 0.2)
+            elif slope <= 1.5:
+                s_share = 1.0
+            else:
+                s_share = max(0.0, 1.0 - (slope - 1.5) / 1.5)
+            r["strength_score"] = round(100.0 * (0.10 * s_today + 0.20 * s_rs5 + 0.25 * s_rs20 + 0.20 * s_up + 0.15 * s_fund + 0.10 * s_share), 2)
         rows.sort(key=lambda x: -float(x.get("strength_score") or 0.0))
         for i, r in enumerate(rows, start=1):
             r["strength_rank"] = i
+        # 高潮板块次日冷却：板块内上涨家数占比 > 0.85 且连续 2 日位居涨幅榜前 3 → overheated=True
+        top3_today = {str(r.get("name")) for r in sorted(rows, key=lambda x: -float(x.get("zdf") or 0.0))[:3]}
+        prev_top3_sets = []
+        for h in prev_days[-2:]:
+            inds = h.get("industries") or {}
+            ranked = sorted(((str(k), float((v or {}).get("zdf") or 0.0)) for k, v in inds.items() if isinstance(v, dict)), key=lambda x: -x[1])
+            prev_top3_sets.append({k for k, _ in ranked[:3]})
+        for r in rows:
+            up_ratio = float(r.get("up_ratio") or 0.0)
+            consecutive = 1 if str(r.get("name")) in top3_today else 0
+            for ps in reversed(prev_top3_sets):
+                if str(r.get("name")) in ps:
+                    consecutive += 1
+                else:
+                    break
+            r["top_gain_streak"] = consecutive
+            r["overheated"] = bool(up_ratio > 0.85 and consecutive >= 2)
+        self._save_heat_snapshot(rows)
         self.industries = rows
         self.industry_by_name = {str(r.get("name")): r for r in rows}
         return rows
@@ -262,10 +466,14 @@ class MarketContext:
         top_n = int(cfg.get("top_n", 8))
         if int(ind.get("strength_rank") or 999) > top_n:
             ok = False; reasons.append(f"综合强度排名第 {ind.get('strength_rank')} 未进入前 {top_n}")
-        if int(ind.get("fund_positive_days") or 0) < int(cfg.get("min_leader_persistence_days", 1)):
-            ok = False; reasons.append("主力资金未持续净流入（当日与5日）")
+        # V2.2 去滞后：取消“主力资金持续净流入”硬门槛（只在 strength_score 里作为加分项，避免在主力拉升末端接盘）
         if ok:
+            fund_note = f"主力净流入 {float(ind.get('main_net_inflow') or 0):,.0f} 万元"
+            if int(ind.get("fund_positive_days") or 0) >= 2:
+                fund_note += "（当日与5日均净流入，加分项）"
             reasons.append(f"主线板块：{sw_name} 强度第 {ind['strength_rank']} 名，当日 {float(ind.get('zdf') or 0):+.2f}%，20日相对强度 {float(ind.get('rs_20d') or 0):+.2f}%，"
-                           f"上涨占比 {float(ind.get('up_ratio') or 0):.0%}，主力净流入 {float(ind.get('main_net_inflow') or 0):,.0f} 万元")
+                           f"上涨占比 {float(ind.get('up_ratio') or 0):.0%}，{fund_note}")
         return {"name": sw_name, "quality": "ok", "is_mainline": bool(ok), "score": float(ind.get("strength_score") or 0.0),
-                "reasons": reasons, "rank": ind.get("strength_rank"), "raw": ind}
+                "reasons": reasons, "rank": ind.get("strength_rank"), "raw": ind,
+                "overheated": bool(ind.get("overheated")), "amount_share_slope": ind.get("amount_share_slope"),
+                "fund_positive_days": ind.get("fund_positive_days")}

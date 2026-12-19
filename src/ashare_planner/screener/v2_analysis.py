@@ -143,6 +143,24 @@ def detect_breakout(df: pd.DataFrame, idx: int, cfg: dict[str, Any]) -> dict[str
     return None
 
 
+def is_first_breakout(df: pd.DataFrame, idx: int, lookback: int = 30, max_gain_pct: float = 7.0,
+                      limit_up_pct: float = 9.8) -> tuple[bool, str]:
+    """V2.2 突破限流：仅当个股近 lookback 个交易日内无涨停且无 > max_gain_pct 的大阳线（首次平台突破）才允许 breakout。
+    返回 (是否干净, 原因)。注意只检查 idx 之前的 K 线（不含当日突破本身）。
+    """
+    start = max(0, idx - int(lookback))
+    seg = df.iloc[start:idx]
+    if seg.empty:
+        return True, ""
+    pct = pd.to_numeric(seg.get("pct_chg"), errors="coerce").fillna(0.0)
+    limit_hits = int((pct >= limit_up_pct - 0.2).sum())
+    big_hits = int((pct > max_gain_pct).sum())
+    if limit_hits > 0 or big_hits > 0:
+        last_idx = int(pct.idxmax()) if hasattr(pct, "idxmax") else idx
+        return False, f"近 {lookback} 日内出现涨停 {limit_hits} 次 / >{max_gain_pct:g}% 大阳线 {big_hits} 次（高位二波/三波加速，非首次平台突破）"
+    return True, ""
+
+
 def analyze_stock(bars: pd.DataFrame, cfg: dict[str, Any]) -> dict[str, Any] | None:
     """对单只股票日K做 v2 分析，返回指标/阶段/形态/量价/风险信息；数据不足返回 None。"""
     if bars is None or len(bars) < 65:
@@ -202,6 +220,17 @@ def analyze_stock(bars: pd.DataFrame, cfg: dict[str, Any]) -> dict[str, Any] | N
 
     # ---- 形态：突破 / 回踩 / 二次突破 ----
     breakout_today = detect_breakout(df, idx, cfg)
+    # V2.2 突破限流：近 30 日无涨停且无 >7% 大阳线（首次平台突破）才允许 breakout；否则降级（不标记 breakout）
+    breakout_blocked_reason = ""
+    # breakout_filter.enabled=False 仅供回测“重构前”对照使用（V2.1 没有首次突破限流）；实盘默认启用
+    if breakout_today is not None and bool((cfg.get("breakout_filter", {}) or {}).get("enabled", True)):
+        bcfg = cfg.get("breakout_filter", {}) or {}
+        clean, why = is_first_breakout(df, idx, lookback=int(bcfg.get("lookback_days", 30)),
+                                       max_gain_pct=float(bcfg.get("max_gain_pct", 7.0)),
+                                       limit_up_pct=float(bcfg.get("limit_up_pct", 9.8)))
+        if not clean:
+            breakout_blocked_reason = why
+            breakout_today = None
     pb_cfg = cfg.get("pullback", {}) or {}
     max_days_since = int(pb_cfg.get("max_days_since_breakout", 8))
     tol = float(pb_cfg.get("support_tolerance_pct", 2.5))
@@ -342,6 +371,7 @@ def analyze_stock(bars: pd.DataFrame, cfg: dict[str, Any]) -> dict[str, Any] | N
         "stage": stage, "stage_label": stage_labels[stage], "stage_weight": stage_weight,
         "trend_ok": bool(trend_ok), "trend_reasons": trend_reasons, "exhaust_reasons": exhaust_reasons,
         "breakout": breakout_today, "pullback": pullback_info, "second_breakout": bool(second_breakout),
+        "breakout_blocked_reason": breakout_blocked_reason,
         "entry_trigger": round(entry_trigger, 2), "support_price": round(support_price, 3), "box_high": round(box_high, 2),
         "atr_stop": round(atr_stop, 3), "stop_price": round(stop_price, 2), "stop_pct": round(stop_pct, 2),
         "target_gain_pct": round(target_gain, 2), "risk_reward": round(rr, 2), "win_rate_assumed": win_rate, "expected_value_pct": round(expected_value, 3),

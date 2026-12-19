@@ -182,9 +182,11 @@ def test_sector_status_mainline_conditions(cfg):
     ctx.load_industries()
     ok = ctx.sector_status("电子")
     assert ok["quality"] == "ok" and ok["is_mainline"] is True and 0 < ok["score"] <= 100.0 and any("主线板块" in r for r in ok["reasons"])
-    # 强度评分按四维加权重新计算（当日10%/5日相对20%/20日相对25%/广度20%/资金25%）
+    # V2.2 去滞后：取消“主力资金持续净流入”硬门槛（资金只在 strength_score 里作为加分项）
+    # 煤炭仅资金净流出，其余条件均满足 → 仍可为主线（只是评分不含资金加分）
+    coal = ctx.sector_status("煤炭")
+    assert coal["quality"] == "ok" and coal["is_mainline"] is True and coal["fund_positive_days"] < 2
     assert ctx.sector_status("银行")["is_mainline"] is False      # 广度不足
-    assert ctx.sector_status("煤炭")["is_mainline"] is False      # 资金未持续净流入
     assert ctx.sector_status("钢铁")["is_mainline"] is False      # 当日涨幅不足
     assert ctx.sector_status("传媒")["is_mainline"] is False      # 排名靠后
     missing = ctx.sector_status("未知行业")
@@ -224,8 +226,10 @@ def test_evaluate_one_scores_and_hard_filters(cfg, v2cfg, ctx_ok):
     res = strat.evaluate_one(_v2_record(), v2cfg, ctx_ok)
     assert res is not None
     assert set(res["metrics"]["sub_scores"]) == {"market", "sector", "rs", "pattern", "volume_price", "risk_reward"}
-    assert 60.0 <= res["score"] <= 100.0 and res["rating"] in ("A", "B", "C")
-    assert res["metrics"]["sub_scores"]["pattern"] >= 95.0 and 0 < res["metrics"]["sub_scores"]["sector"] <= 100.0
+    assert 50.0 <= res["score"] <= 100.0 and res["rating"] in ("A", "B", "C")
+    # V2.2 形态优先级反转：breakout 基础分 60（pullback 100 > early 85 > breakout 60）
+    assert res["metrics"]["sub_scores"]["pattern"] == pytest.approx(60.0, abs=0.01)
+    assert 0 < res["metrics"]["sub_scores"]["sector"] <= 100.0
     assert any("主升浪突破" in r for r in res["reasons"])
     # 硬门槛：过期行情、复权口径不一致、流动性不足、涨幅过大、长上影派发嫌疑
     assert strat.evaluate_one(_v2_record(stale=True), v2cfg, ctx_ok) is None
@@ -271,9 +275,10 @@ def test_evaluate_one_stage_differentiation(cfg, v2cfg, ctx_ok):
     acc = strat.evaluate_one(acc_rec, v2_loose, ctx_ok)
     assert acc is not None and acc["metrics"]["stage_weight"] == 0.45
     assert acc["score"] == pytest.approx(acc["metrics"]["raw_score"] * 0.45, abs=0.02)
-    # 阶段不同，形态分与综合分不同：突破 > 回踩 > 初期；加速期打折后显著更低
-    assert base["metrics"]["sub_scores"]["pattern"] > pull["metrics"]["sub_scores"]["pattern"] > early["metrics"]["sub_scores"]["pattern"] > acc["metrics"]["sub_scores"]["pattern"]
-    assert base["score"] > early["score"] > acc["score"] and base["score"] > pull["score"] > acc["score"]
+    # V2.2 形态优先级反转：pullback(100) > early(85) > breakout(60) > acceleration(48)
+    assert pull["metrics"]["sub_scores"]["pattern"] > early["metrics"]["sub_scores"]["pattern"] > base["metrics"]["sub_scores"]["pattern"] > acc["metrics"]["sub_scores"]["pattern"]
+    # 综合分：early > base（突破不再最高分）；pullback 因缩量导致量价分偏低，但综合分仍显著高于 acceleration
+    assert early["score"] > base["score"] > acc["score"] and pull["score"] > acc["score"]
 
 
 # ---------------- v2 交易计划：结构+ATR止损、三状态买点、均价联动、组合风险预算 ----------------

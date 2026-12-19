@@ -126,6 +126,85 @@ def forward_returns_stats(records: list[dict[str, Any]], horizons: tuple[int, ..
     return out
 
 
+def _rank(values: list[float]) -> list[float]:
+    """平均秩（处理并列），用于斯皮尔曼相关。"""
+    order = sorted(range(len(values)), key=lambda i: values[i])
+    ranks = [0.0] * len(values)
+    i = 0
+    while i < len(order):
+        j = i
+        while j + 1 < len(order) and values[order[j + 1]] == values[order[i]]:
+            j += 1
+        avg = (i + j) / 2.0 + 1.0
+        for k in range(i, j + 1):
+            ranks[order[k]] = avg
+        i = j + 1
+    return ranks
+
+
+def spearman_ic(xs: list[float], ys: list[float]) -> float | None:
+    """斯皮尔曼秩相关系数（Rank IC）；样本 <5 或任一侧无方差返回 None。"""
+    n = min(len(xs), len(ys))
+    if n < 5:
+        return None
+    xs, ys = xs[:n], ys[:n]
+    rx, ry = _rank(xs), _rank(ys)
+    mx, my = sum(rx) / n, sum(ry) / n
+    cov = sum((a - mx) * (b - my) for a, b in zip(rx, ry))
+    vx = sum((a - mx) ** 2 for a in rx)
+    vy = sum((b - my) ** 2 for b in ry)
+    if vx <= 0 or vy <= 0:
+        return None
+    return round(cov / math.sqrt(vx * vy), 4)
+
+
+# 六维子因子：字段名 -> 报告中的键名（与 metrics.sub_scores 的键一致）
+FACTOR_DIMENSIONS: list[tuple[str, str]] = [
+    ("market", "market"), ("sector", "sector"), ("rs", "rs"),
+    ("pattern", "pattern"), ("volume_price", "vp"), ("risk_reward", "rr"),
+]
+
+
+def factor_ic_analysis(records: list[dict[str, Any]], horizons: tuple[int, ...] = (5, 10), *,
+                       factors: list[tuple[str, str]] | None = None, quantile: float = 0.3) -> dict[str, Any]:
+    """六维子因子单因子有效性检验：每个维度得分与未来 T+5 / T+10 实际超额收益的 Rank IC（斯皮尔曼），
+    以及高分组（前 quantile）与低分组（后 quantile）的平均超额收益差（高 − 低）。
+
+    records 每条需包含 `factors: {market, sector, rs, pattern, volume_price, risk_reward}`（或顶层同名键）
+    与 `excess{h}`（相对基准的超额收益，百分点）。样本不足或因子无方差的项返回 None / n=0。
+    """
+    dims = factors or FACTOR_DIMENSIONS
+    out: dict[str, Any] = {"horizons": list(horizons), "quantile": quantile, "factors": {}, "overall": {}}
+    for h in horizons:
+        key = f"excess{h}"
+        pairs_all: list[tuple[dict[str, float], float]] = []
+        for r in records:
+            y = r.get(key)
+            if y is None:
+                continue
+            f = r.get("factors") or {}
+            if not isinstance(f, dict) or not f:
+                continue
+            pairs_all.append((f, float(y)))
+        for field, label in dims:
+            xs = [float(f.get(field)) for f, _ in pairs_all if f.get(field) is not None]
+            ys = [y for f, y in pairs_all if f.get(field) is not None]
+            n = len(xs)
+            ic = spearman_ic(xs, ys) if n >= 5 else None
+            high_ret = low_ret = spread = None
+            if n >= 5:
+                order = sorted(range(n), key=lambda i: xs[i])
+                k = max(1, int(n * quantile))
+                low_idx, high_idx = order[:k], order[-k:]
+                low_ret = round(sum(ys[i] for i in low_idx) / k, 3)
+                high_ret = round(sum(ys[i] for i in high_idx) / k, 3)
+                spread = round(high_ret - low_ret, 3)
+            out["factors"].setdefault(label, {})[f"{h}d"] = {"n": n, "rank_ic": ic, "high_mean_pct": high_ret, "low_mean_pct": low_ret, "high_minus_low_pct": spread}
+        ys_all = [y for _, y in pairs_all]
+        out["overall"][f"{h}d"] = {"n": len(ys_all), "mean_excess_pct": round(sum(ys_all) / len(ys_all), 3) if ys_all else None}
+    return out
+
+
 def score_bucket_stats(records: list[dict[str, Any]], buckets: list[tuple[float, float, str]] | None = None, horizons: tuple[int, ...] = (5, 10, 20)) -> dict[str, Any]:
     """评分分组收益：回答“80分以上是否显著优于70分以下”。"""
     buckets = buckets or [(80.0, 999.0, ">=80"), (70.0, 80.0, "70-80"), (60.0, 70.0, "60-70"), (0.0, 60.0, "<60")]

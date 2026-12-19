@@ -303,17 +303,22 @@ class TradePlanner:
         regime_label = str(regime.get("label") or "")
         market_weak = (not bool(regime.get("allow_new_positions", True))) or regime_state in ("empty", "reduce") or ("弱" in regime_label) or float(regime.get("max_total_position_pct") or 80.0) <= 30.0
         far_from_ma = dist_ma20 >= float(entry_cfg.get("max_distance_ma20_pct", 8.0))
-        strong_mainline_breakout = (stage == "breakout") and (not market_weak) and (not far_from_ma) and bool(regime.get("allow_new_positions", True))
+        # V2.2 情绪熔断 / 板块过热冷却：force_dip_only=True（缩量、炸板潮、大盘震荡偏弱）或所属板块 overheated → 禁止 breakout 追高
+        dip_only = bool(regime.get("force_dip_only")) or bool(metrics.get("force_dip_only")) or bool(metrics.get("sector_overheated"))
+        strong_mainline_breakout = (stage == "breakout") and (not market_weak) and (not far_from_ma) and bool(regime.get("allow_new_positions", True)) and (not dip_only)
         if strong_mainline_breakout:
             mode, mode_label = "breakout", "强主线突破·追高"
             chase_pct = min(chase_pct, float(entry_cfg.get("breakout_chase_limit_pct", 1.5)))
         else:
-            mode = "pullback" if (stage == "pullback" and not market_weak and not far_from_ma) else "dip"
+            mode = "pullback" if (stage == "pullback" and not market_weak and not far_from_ma and not dip_only) else "dip"
             mode_label = "回踩低吸" if mode == "pullback" else "回踩关键均线/支撑低吸"
             if market_weak:
                 notes.append(f"大盘环境偏弱（{regime.get('label', regime_state)}）：禁用突破追高，主买入区间改为回踩低吸。")
             elif far_from_ma:
                 notes.append(f"现价偏离 MA20 {dist_ma20:.1f}%（≥ {float(entry_cfg.get('max_distance_ma20_pct', 8.0)):g}%）：不追高，等回踩低吸。")
+            elif dip_only:
+                why = "；".join(regime.get("dip_only_reasons") or []) or ("所属板块处于高潮冷却期（overheated）" if metrics.get("sector_overheated") else "情绪熔断 force_dip_only")
+                notes.append(f"情绪熔断/冷却（{why}）：禁止 breakout 追高，仅允许回踩低吸挂单。")
             elif stage != "breakout":
                 notes.append(f"当前形态为 {stage_label}：非强主线突破，主买入区间按回踩低吸执行。")
         batches: list[dict[str, Any]] = []
@@ -468,6 +473,21 @@ class TradePlanner:
             notes.append(f"组合风险提示：{max_holdings} 只持仓同时触发止损的理论最大亏损约 {worst_case_pct:.2f}% 总资金，超过组合风险预算 {portfolio_max_loss_pct:g}%；建议同时持仓不超过 {int(portfolio_max_loss_pct // max(0.01, max_loss_pct_of_capital))} 只或按比例降低单票仓位。")
         trailing = dict(sl_cfg.get("trailing_stop", {}) or {})
         trailing.update({"enabled": bool(trailing.get("enabled", True))})
+        # V2.2 ATR 自适应移动止盈：trailing_drawdown = clamp(1.2 × atr_pct, 0.04, 0.08)
+        # 固定“浮盈 8% 回撤 5%”改为随波动率变化，防止高波动主线股在正常洗盘中被提前洗出。
+        adaptive = bool(trailing.get("adaptive_atr", True))
+        if adaptive and atr_pct > 0:
+            raw_dd = 1.2 * float(atr_pct) / 100.0
+            dd = max(float(trailing.get("min_trail_pct", 4.0)) / 100.0, min(float(trailing.get("max_trail_pct", 8.0)) / 100.0, raw_dd))
+            dd_pct = round(dd * 100.0, 2)
+            trailing["trail_distance_pct"] = dd_pct
+            trailing["adaptive_atr"] = True
+            trailing["adaptive_formula"] = f"clamp(1.2×ATR%, 4%, 8%) = {dd_pct}%"
+            # 浮盈 ≥15% 后收紧：收紧到 max(下限, dd − 1.5%)，不低于 3%
+            if trailing.get("tighten_after_gain_pct") is not None:
+                trailing["tighten_distance_pct"] = round(max(3.0, dd_pct - 1.5), 2)
+        else:
+            trailing.setdefault("adaptive_atr", False)
         now = datetime.now().isoformat(timespec="seconds")
         trade_date = str(candidate.get("trade_date") or metrics.get("kline_date") or metrics.get("last_date") or datetime.now().strftime("%Y-%m-%d"))
         notes.extend(warnings)
@@ -500,6 +520,10 @@ class TradePlanner:
             "entry_mode": mode, "entry_mode_label": mode_label, "chase_limit_pct": chase_pct,
             "real_target_price": _round_price(target_price), "real_target_basis": target_basis,
             "real_first_rr": round(first_rr, 2), "min_real_risk_reward": real_rr_floor,
+            # V2.2 隔夜高开过滤：次日集合竞价开盘涨幅 > 2.5% 自动作废原 breakout 追高触发价，转观察/仅低吸
+            "overnight_gap_filter": {"enabled": True, "max_open_gap_pct": float(entry_cfg.get("overnight_gap_max_pct", 2.5)),
+                                      "rule": "次日集合竞价开盘涨幅 > 2.5% 时自动作废原 breakout 追高触发价，转为观察或仅在回踩分时均线/开盘价下方低吸"},
+            "force_dip_only": bool(dip_only),
             "risk_reward_note": "盈亏比按真实技术阻力位（前高/60日高/布林上轨/整数关口）测算，未达标即降级为观察，不倒推目标价",
         })
         return plan

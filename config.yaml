@@ -158,7 +158,7 @@ screener:
         min_5d_change_pct: -1.0
         min_20d_relative_strength_pct: 0.0  # 20日涨幅需不低于沪深300同期
         min_up_ratio: 0.45               # 板块内上涨家数占比（广度）
-        min_leader_persistence_days: 2   # 领涨股/板块主力净流入持续为正的天数（近似）
+        min_leader_persistence_days: 2   # （V2.2 已废弃硬门槛：主力资金持续净流入降级为 strength_score 加分项）
         require_data: true               # 板块数据缺失 -> 不入可执行名单（缺失≠弱势，但无法确认主线）
       # 4) 个股相对强度（龙头识别）
       relative_strength:
@@ -168,8 +168,17 @@ screener:
         weight_60d: 0.3
         vs_market_min_excess_pct: 0.0    # 相对沪深300超额下限
         vs_sector_min_excess_pct: 0.0    # 相对所属行业超额下限
-        leader_rank_percentile_min: 0.80 # 行业内相对强度排名前 20%
+        # V2.2 倒 U 型 RS：取消“行业内分位 ≥0.80”硬门槛与 excess_market 无限线性加分
+        leader_rank_percentile_min: 0.80 # （已废弃，仅保留兼容；不再作为硬门槛）
+        rs_full_lo: 0.65                 # 行业内 20 日涨幅分位 0.65~0.85 → 满分 100（中军/补涨龙）
+        rs_full_hi: 0.85
+        rs_hot_percentile: 0.90          # 分位 > 0.90 情绪高标按梯度扣分（0.90→0.95: 100→70；0.95→1.0: 70→45）
+        rs_hot_mid_score: 70.0
+        rs_hot_score: 45.0
+        ret20_overheat: 0.35             # ret20 > 35% 触发过热惩罚（超出部分每 1% 扣 1.5 分，上限 30 分）
         max_industry_peers: 200          # 每个行业最多取的成分股数（用于估算排名/广度）
+      # V2.2 突破限流：仅首次平台突破（近 30 日无涨停且无 >7% 大阳线）才允许标记 breakout
+      breakout_filter: {enabled: true, first_breakout_only: true, lookback_days: 30, max_gain_pct: 7.0, limit_up_pct: 9.8}
       # 5) 市场环境与广度（指数趋势 + 全市场广度）
       market:
         enabled: true
@@ -182,6 +191,11 @@ screener:
         limit_up_min: 15                 # 涨停家数下限（情绪）
         limit_down_max: 60               # 跌停家数上限
         max_limit_down_ratio: 0.01
+        # V2.2 量能过滤 / 炸板率 / 情绪熔断（force_dip_only：禁止 breakout 追高，仅允许回踩低吸）
+        min_volume_ratio_5d: 0.90        # 全市场总成交额 / 过去 5 日均额 < 0.90 → 缩量，bull 降级为 range，禁止追高
+        max_broken_board_rate: 0.35      # 炸板率 > 35%（情绪退潮）→ 强制低吸
+        dip_only_score_below: 60.0       # 市场分 < 60（震荡偏弱）→ 强制低吸
+        dip_only_up_ratio_below: 0.45    # 上涨家数占比 < 45%（震荡偏弱）→ 强制低吸
       # 6) 风险收益（结构止损 + ATR 波动止损）
       risk:
         atr_period: 14
@@ -204,6 +218,7 @@ trade_planner:
     # V2.0：仅强主线突破允许追高，且追高上限收紧至 1.5%；偏离 MA20 ≥ max_distance_ma20_pct 一律等回踩低吸
     breakout_chase_limit_pct: 1.5
     max_distance_ma20_pct: 8.0
+    overnight_gap_max_pct: 2.5       # V2.2 隔夜高开过滤：次日开盘涨幅 > 2.5% 作废 breakout 追高触发价
     batch_ratios: [0.3, 0.4, 0.3]
     batch_price_premium_pct: [0.0, 1.5, 3.0]
     min_stop_distance_pct: 2.0
@@ -214,7 +229,8 @@ trade_planner:
     support_break_ma: 20
     use_support_break: true
     max_loss_per_trade_pct: 1.25
-    trailing_stop: {enabled: true, activate_after_gain_pct: 8.0, trail_distance_pct: 5.0, tighten_after_gain_pct: 15.0, tighten_distance_pct: 3.0}
+    # V2.2 ATR 自适应移动止盈：trailing_drawdown = clamp(1.2 × atr_pct, 4%, 8%)；浮盈 ≥15% 后收紧到 max(3%, dd−1.5%)
+    trailing_stop: {enabled: true, activate_after_gain_pct: 8.0, trail_distance_pct: 5.0, tighten_after_gain_pct: 15.0, tighten_distance_pct: 3.0, adaptive_atr: true, min_trail_pct: 4.0, max_trail_pct: 8.0}
   take_profit:
     mode: hybrid
     min_risk_reward_ratio: 2.0

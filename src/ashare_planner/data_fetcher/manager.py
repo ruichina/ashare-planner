@@ -655,7 +655,7 @@ class MarketDataFetcher:
             - local_snapshot：data/cache/market_snapshot.json 最近一次成功快照。
         结果写入缓存（TTL=stock_list_seconds），供选股引擎做全市场初筛。
         """
-        cols = ["code", "name", "price", "change_pct", "volume", "amount", "turnover_rate",
+        cols = ["code", "name", "price", "change_pct", "high", "low", "open", "prev_close", "volume", "amount", "turnover_rate",
                 "volume_ratio", "float_market_cap", "total_market_cap", "source"]
         if use_cache:
             hit = self.cache.get("market_snapshot", "stock_list")
@@ -699,7 +699,7 @@ class MarketDataFetcher:
     def _standardize_snapshot(self, df: pd.DataFrame, *, stale: bool = False) -> pd.DataFrame:
         out = df.copy()
         out["code"] = out["code"].astype(str).str.zfill(6)
-        for col in ("price", "change_pct", "volume", "amount", "turnover_rate", "volume_ratio", "float_market_cap", "total_market_cap"):
+        for col in ("price", "change_pct", "high", "low", "open", "prev_close", "volume", "amount", "turnover_rate", "volume_ratio", "float_market_cap", "total_market_cap"):
             if col in out.columns:
                 out[col] = pd.to_numeric(out[col], errors="coerce")
         if "source" not in out.columns:
@@ -811,6 +811,11 @@ class MarketDataFetcher:
                     "name": str(item.get("name") or "").strip(),
                     "price": to_float(item.get("trade")),
                     "change_pct": to_float(item.get("changepercent")),
+                    # V2.2：保留最高/最低/昨收（炸板率、涨跌停判定需要；新浪列表接口本身返回这些字段）
+                    "high": to_float(item.get("high")),
+                    "low": to_float(item.get("low")),
+                    "open": to_float(item.get("open")),
+                    "prev_close": to_float(item.get("settlement")),
                     "volume": volume_lots,
                     "amount": to_float(item.get("amount")),
                     "turnover_rate": to_float(item.get("turnoverratio")),
@@ -850,6 +855,11 @@ class MarketDataFetcher:
                     "name": str(item.get("f14") or "").strip(),
                     "price": to_float(item.get("f2")),
                     "change_pct": to_float(item.get("f3")),
+                    # V2.2：最高/最低/昨收（炸板率与涨跌停判定需要）
+                    "high": to_float(item.get("f15")),
+                    "low": to_float(item.get("f16")),
+                    "open": to_float(item.get("f17")),
+                    "prev_close": to_float(item.get("f18")),
                     "volume": None,
                     "amount": to_float(item.get("f6")),
                     "turnover_rate": to_float(item.get("f8")),

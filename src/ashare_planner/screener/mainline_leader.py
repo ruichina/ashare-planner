@@ -41,6 +41,53 @@ class MainlineLeaderStrategy(Strategy):
             return 0.0
         return max(0.0, min(1.0, (value - low) / (high - low)))
 
+    def _rs_inverted_u(self, excess_market: float, excess_sector: float, leader_percentile: float | None,
+                       ret20_ratio: float, rscfg: dict[str, Any]) -> tuple[float, str]:
+        """V2.2 相对强度倒 U 型打分：
+        - 行业内 20 日涨幅分位 0.65~0.85 → 满分 100（强于大盘但未到情绪一致高潮的中军/补涨龙）；
+        - 分位 > 0.90（情绪高标）按梯度扣分：0.90→0.95 线性 100→70，0.95→1.0 线性 70→45；
+        - 分位 < 0.65 按梯度给分（0.50→60，0.65→100 线性），不再要求 ≥0.80；
+        - 超额收益只给有限加分（有上限），不再无限线性加分；
+        - ret20 > 0.35（35%）触发过热惩罚（超出部分每 1% 扣 1.5 分，上限 30 分）。
+        返回 (score, 说明)。
+        """
+        full_lo = float(rscfg.get("rs_full_lo", 0.65))
+        full_hi = float(rscfg.get("rs_full_hi", 0.85))
+        hot = float(rscfg.get("rs_hot_percentile", 0.90))
+        hot_max = float(rscfg.get("rs_hot_score", 45.0))
+        hot_mid = float(rscfg.get("rs_hot_mid_score", 70.0))
+        if leader_percentile is None:
+            base = 60.0
+            note = "行业内分位缺失，按中性 60 分计"
+        else:
+            p = float(leader_percentile)
+            if p < 0.50:
+                base = max(0.0, 60.0 * (p - 0.30) / 0.20) if p > 0.30 else 0.0
+                note = f"分位 {p:.0%} 偏弱（<50%）"
+            elif p < full_lo:
+                base = 60.0 + 40.0 * (p - 0.50) / (full_lo - 0.50)
+                note = f"分位 {p:.0%} 未到中军区（{full_lo:.0%}–{full_hi:.0%}）"
+            elif p <= full_hi:
+                base = 100.0
+                note = f"分位 {p:.0%} 处于中军/补涨龙满分区间（{full_lo:.0%}–{full_hi:.0%}）"
+            elif p <= hot:
+                base = 100.0 - (100.0 - hot_mid) * (p - full_hi) / max(1e-9, hot - full_hi)
+                note = f"分位 {p:.0%} 接近情绪高潮，梯度减分"
+            else:
+                base = hot_mid - (hot_mid - hot_max) * (p - hot) / max(1e-9, 1.0 - hot)
+                note = f"分位 {p:.0%} > {hot:.0%} 情绪高标，按梯度扣分"
+        # 超额收益：有限加分（最多 ±10 分），避免无限线性加分把高标推到最高分
+        excess_bonus = max(-10.0, min(10.0, 0.5 * max(0.0, excess_market) + 0.3 * max(0.0, excess_sector)))
+        score = base + excess_bonus
+        # ret20 > 0.35 过热惩罚
+        over = max(0.0, ret20_ratio - 0.35)
+        if over > 0:
+            penalty = min(30.0, over * 100.0 * 1.5)
+            score -= penalty
+            note += f"；ret20 {ret20_ratio * 100:.1f}% > 35% 过热惩罚 −{penalty:.1f}"
+        score = max(0.0, min(100.0, score))
+        return round(score, 2), note
+
     def _score_market(self, ctx: MarketContext, mcfg: dict[str, Any]) -> tuple[float, list[str]]:
         market = ctx.market or {}
         if not market or market.get("quality") != "ok" or not market.get("indices"):
@@ -107,6 +154,7 @@ class MainlineLeaderStrategy(Strategy):
                 warnings.append("市场环境不满足做多条件：" + "；".join(market.get("block_reasons") or ["未知"]))
                 return None
         market_score_100, market_reasons = self._score_market(ctx, mcfg)
+        force_dip_only = bool(market.get("force_dip_only", False))
         # ---------- 板块主线 ----------
         sw_name = str(r.get("sw_industry") or "")
         if not sw_name:
@@ -121,6 +169,21 @@ class MainlineLeaderStrategy(Strategy):
                 return None
         sector_score_100 = float(status.get("score") or 0.0)
         sector_reasons = list(status.get("reasons") or [])
+        # V2.2 高潮板块次日冷却：板块内上涨占比 >0.85 且连续 2 日涨幅榜前 3 → overheated，禁止对该板块生成 breakout 追高
+        sector_overheated = bool(status.get("overheated"))
+        if sector_overheated:
+            warnings.append(f"板块 {sw_name} 处于高潮冷却期（上涨占比 >85% 且连续 2 日涨幅榜前 3）：禁止 breakout 追高，仅允许 pullback/dip")
+        # ---------- V2.2 突破限流：仅首次平台突破（近30日无涨停且无>7%大阳线）才允许标记 breakout ----------
+        breakout_first_only = bool(cfg.get("breakout_filter", {}).get("first_breakout_only", True))
+        if stage == "breakout" and breakout_first_only:
+            clean_flag = r.get("breakout_first")
+            blocked_reason = str(r.get("breakout_blocked_reason") or "")
+            if clean_flag is False or blocked_reason:
+                warnings.append("突破限流：非首次平台突破（" + (blocked_reason or "近30日有涨停/>7%大阳线") + "），降级为加速期观察，不生成可执行计划")
+                return None
+        # 市场情绪熔断 / 板块过热：force_dip_only 由下游计划层强制改为低吸，不在此剔除（保留候选用于低吸）
+        if (force_dip_only or sector_overheated) and stage == "breakout":
+            warnings.append("情绪熔断：强制低吸模式（force_dip_only），本候选仅可等待回踩低吸，不追高")
         # ---------- 个股相对强度（龙头识别） ----------
         mkt_ret = ctx.market_returns or {}
         ret5, ret20, ret60 = float(r.get("ret5") or 0.0), float(r.get("ret20") or 0.0), float(r.get("ret60") or 0.0)
@@ -130,24 +193,24 @@ class MainlineLeaderStrategy(Strategy):
         sector_ret5 = float((status.get("raw") or {}).get("zdf_d5") or 0.0) if status.get("raw") else 0.0
         excess_sector = 0.5 * (ret20 - sector_ret20) + 0.2 * (ret5 - sector_ret5) + 0.3 * (ret60 - float((status.get("raw") or {}).get("zdf_d60") or 0.0))
         leader_percentile = r.get("leader_percentile")
-        if rscfg.get("enabled", True):
-            if excess_market < float(rscfg.get("vs_market_min_excess_pct", 0.0)):
+        rs_cfg = rscfg
+        ret20_ratio = ret20 / 100.0  # 转为小数，用于过热阈值比较（ret20 > 0.35 即 35%）
+        if rs_cfg.get("enabled", True):
+            # V2.2：取消“行业内分位 ≥0.80”的硬门槛与 excess_market 无限线性加分，改为倒 U 型打分（见下）
+            if excess_market < float(rs_cfg.get("vs_market_min_excess_pct", 0.0)):
                 return None
-            if status.get("quality") == "ok" and excess_sector < float(rscfg.get("vs_sector_min_excess_pct", 0.0)):
+            if status.get("quality") == "ok" and excess_sector < float(rs_cfg.get("vs_sector_min_excess_pct", 0.0)):
                 return None
-            if leader_percentile is not None and float(leader_percentile) < float(rscfg.get("leader_rank_percentile_min", 0.80)):
-                return None
-        rs_score_100 = 0.0
-        rs_score_100 += 45.0 * self._lin(excess_market, 0.0, 15.0)
-        rs_score_100 += 35.0 * self._lin(excess_sector, 0.0, 15.0)
-        rs_score_100 += 20.0 * (self._lin(leader_percentile, 0.5, 1.0) if leader_percentile is not None else 0.0)
-        rs_score_100 = min(100.0, rs_score_100)
+        # ---------- 相对强度（V2.2）：倒 U 型惩罚 ----------
+        # 行业内 20 日涨幅分位 0.65~0.85（强于大盘但未到情绪一致高潮的中军/补涨龙）得满分 100；
+        # 分位 > 0.90（情绪高标）按梯度扣分；ret20 > 35% 触发过热惩罚；不再对 excess_market 无限线性加分。
+        rs_score_100, rs_note = self._rs_inverted_u(excess_market, excess_sector, leader_percentile, ret20_ratio, rs_cfg)
         if leader_percentile is not None:
-            reasons.append(f"龙头相对强度：相对沪深300加权超额 {excess_market:+.2f}%，相对行业超额 {excess_sector:+.2f}%，行业内强度分位 {float(leader_percentile):.0%}")
+            reasons.append(f"龙头相对强度（倒U型）：相对沪深300加权超额 {excess_market:+.2f}%，相对行业超额 {excess_sector:+.2f}%，行业内强度分位 {float(leader_percentile):.0%}；{rs_note}")
         else:
-            reasons.append(f"相对强度：相对沪深300加权超额 {excess_market:+.2f}%，相对行业超额 {excess_sector:+.2f}%（行业内排名缺失）")
-        # ---------- 形态/阶段评分 ----------
-        stage_scores = {"early": 72.0, "breakout": 100.0, "pullback": 88.0, "acceleration": 48.0}
+            reasons.append(f"相对强度（倒U型）：相对沪深300加权超额 {excess_market:+.2f}%，相对行业超额 {excess_sector:+.2f}%（行业内排名缺失）；{rs_note}")
+        # ---------- 形态/阶段评分（V2.2 优先级反转：pullback 100 > early 85 > breakout 60） ----------
+        stage_scores = {"pullback": 100.0, "early": 85.0, "breakout": 60.0, "acceleration": 48.0}
         pattern_score_100 = stage_scores.get(stage, 0.0)
         if stage == "early":
             pattern_score_100 += 10.0 * self._lin(float(r.get("ma20_slope") or 0.0), 0.05, 0.4) + 8.0 * self._lin(float(r.get("days_above_ma20") or 0), 3, 12)
@@ -156,7 +219,7 @@ class MainlineLeaderStrategy(Strategy):
             pattern_score_100 += 0.0
             bo = r.get("breakout") or {}
             if bo:
-                reasons.append(f"主升浪突破：放量站上 {int(tcfg.get('breakout', {}).get('box_days', 20))} 日箱体压力 {bo.get('breakout_level')}，突破量比 {bo.get('breakout_volume_ratio')}")
+                reasons.append(f"主升浪突破（首次平台突破）：放量站上 {int(tcfg.get('breakout', {}).get('box_days', 20))} 日箱体压力 {bo.get('breakout_level')}，突破量比 {bo.get('breakout_volume_ratio')}")
             elif r.get("second_breakout"):
                 reasons.append("二次突破：回踩确认后重新放量突破短期高点")
         elif stage == "pullback":
@@ -219,10 +282,16 @@ class MainlineLeaderStrategy(Strategy):
             "volume_ratio": round(vr20, 2), "volume_ratio_20": round(vr20, 2), "float_market_cap": float_cap,
             "ma5": r.get("ma5"), "ma10": r.get("ma10"), "ma20": r.get("ma20"), "ma60": r.get("ma60"),
             "ma20_slope": r.get("ma20_slope"), "ma60_slope": r.get("ma60_slope"), "above_ma20_pct": r.get("distance_ma20_pct"),
+            # V2.2 修复：计划层读取 distance_ma20_pct 判断“偏离 MA20 ≥8% 不追高”，此前只写了 above_ma20_pct 导致该规则从未生效
+            "distance_ma20_pct": r.get("distance_ma20_pct"),
             "days_above_ma20": r.get("days_above_ma20"), "prev_close": r.get("prev_close"), "prev_volume": r.get("prev_volume"),
             "high_20": r.get("high_20"), "low_20": r.get("low_20"), "high_60": r.get("high_60"), "low_60": r.get("low_60"), "prev_high_20": r.get("prev_high_20"),
             "atr": r.get("atr"), "atr_pct": atr_pct, "stop_price": r.get("stop_price"), "support_price": r.get("support_price"), "stop_pct": round(stop_pct, 2),
             "entry_trigger": r.get("entry_trigger"), "target_gain_pct": r.get("target_gain_pct"), "risk_reward": rr, "expected_value_pct": ev,
+            # V2.2 修复：把 v2_analysis 的真实阻力目标透传给 TradePlanner（此前被丢弃导致计划只能退回 1.5×ATR 量度目标）
+            "target_price": r.get("target_price"), "target_basis": r.get("target_basis"), "resistances": r.get("resistances") or [],
+            "support_ma": r.get("support_ma"), "boll_upper": r.get("boll_upper"), "atr_stop": r.get("atr_stop"),
+            "box_high": r.get("box_high"), "high_5": r.get("high_5"), "volume_ratio_20": r.get("volume_ratio_20"),
             "stage": stage, "stage_label": r.get("stage_label", stage), "ret5": ret5, "ret20": ret20, "ret60": ret60,
             "excess_market": round(excess_market, 2), "excess_sector": round(excess_sector, 2), "leader_percentile": leader_percentile,
             "sw_industry": sw_name, "sector_name": sw_name, "sector_change_pct": (status.get("raw") or {}).get("zdf") if status.get("raw") else None,
@@ -236,6 +305,9 @@ class MainlineLeaderStrategy(Strategy):
             "close_position": close_pos, "upper_shadow_ratio": upper_ratio, "distribution_days": dist_days, "divergence": divergence,
             "adjust": r.get("adjust", "qfq"), "kline_date": r.get("last_date"), "warnings": warnings,
             "breakout": r.get("breakout"), "pullback": r.get("pullback"), "second_breakout": r.get("second_breakout"),
+            "breakout_first": bool(r.get("breakout_first", True)), "breakout_blocked_reason": r.get("breakout_blocked_reason") or "",
+            "force_dip_only": force_dip_only, "sector_overheated": sector_overheated,
+            "amount_share_slope": status.get("amount_share_slope"),
         }
         reasons = [f"市场环境：{market.get('summary', '')}（市场分 {market_score_100:.1f}）"] + sector_reasons + reasons
         return {"code": code, "name": name, "price": price, "change_pct": chg, "score": round(score, 2), "rating": rating, "reasons": reasons, "metrics": metrics}

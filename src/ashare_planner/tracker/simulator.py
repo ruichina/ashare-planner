@@ -69,6 +69,7 @@ class PaperTrader:
         metrics = plan.get("metrics") or {}
         return {
             "plan_id": plan["plan_id"], "code": plan["code"], "name": plan["name"],
+            "atr_pct": metrics.get("atr_pct"),
             "status": "watching" if plan.get("actionable") else "observing",
             "entry_trigger_price": float(plan["entry_trigger_price"]), "entry_range_high": float(plan["entry_range_high"]),
             "stop_loss_price": float(plan["stop_loss_price"]), "ma20": metrics.get("ma20"),
@@ -254,10 +255,30 @@ class PaperTrader:
         return trade
 
     # ---------- 每日处理 ----------
-    def process(self, plan: dict[str, Any], price: float, trade_date: str, *, ma20: float | None = None) -> list[dict[str, Any]]:
+    def _adaptive_trailing_distance(self, state: dict[str, Any], atr_pct: float | None, gain_pct: float) -> float:
+        """V2.2 ATR 自适应移动止盈回撤比例（%）：clamp(1.2×atr_pct, 0.04, 0.08)。
+        浮盈 ≥ tighten_after_gain_pct 时收紧（adaptive 模式下收紧到 max(3, dd−1.5)）；无 atr_pct 时退回配置的固定值。
+        """
+        tr = state.get("trailing") or {}
+        base_dist = float(tr.get("trail_distance_pct", 5.0))
+        tighten = float(tr.get("tighten_after_gain_pct", 15.0))
+        tight_dist = float(tr.get("tighten_distance_pct", 3.0))
+        if tr.get("adaptive_atr") and atr_pct is not None and float(atr_pct) > 0:
+            dd = max(0.04, min(0.08, 1.2 * float(atr_pct) / 100.0)) * 100.0
+            if gain_pct >= tighten:
+                return max(3.0, dd - 1.5)
+            return dd
+        if gain_pct >= tighten:
+            return tight_dist
+        return base_dist
+
+    def process(self, plan: dict[str, Any], price: float, trade_date: str, *, ma20: float | None = None,
+                quote: dict[str, Any] | None = None) -> list[dict[str, Any]]:
         """处理一只股票当日的收盘价，返回事件列表（每条含 event_type/level/message 等）。
 
         幂等：同一 plan 同一 trade_date 已处理过则直接返回空列表。
+        quote（V2.2，可选）：当日行情明细 {open, high, low, prev_close, change_pct, ...}；
+            用于「隔夜高开过滤」：次日集合竞价/开盘涨幅 > 2.5% 时自动作废原 breakout 追高触发价，转为观察。
         """
         state = self.get_state(plan)
         events: list[dict[str, Any]] = []
@@ -321,9 +342,7 @@ class PaperTrader:
             if not exited and state["trailing"].get("enabled", True) and gain_pct >= float(state["trailing"].get("activate_after_gain_pct", 8.0)):
                 peak = float(state["peak_close"])
                 peak_gain = (peak / close_based_avg - 1.0) * 100.0 if close_based_avg > 0 else 0.0
-                trail_dist = float(state["trailing"].get("trail_distance_pct", 5.0))
-                if peak_gain >= float(state["trailing"].get("tighten_after_gain_pct", 15.0)):
-                    trail_dist = float(state["trailing"].get("tighten_distance_pct", trail_dist))
+                trail_dist = self._adaptive_trailing_distance(state, state.get("atr_pct"), gain_pct)
                 trail_line = round(peak * (1.0 - trail_dist / 100.0), 2)
                 state["trailing_line"] = trail_line
                 if price <= trail_line:
@@ -349,7 +368,30 @@ class PaperTrader:
                 emit("watch", "info", f"观察档（未分配仓位，不模拟建仓）：距参考触发价 {trigger:.2f} 还差 {(trigger / price - 1) * 100:.2f}%")
         # ---- 观察中：检查是否触发首批买入 ----
         if state["status"] == "watching":
-            if price > upper:
+            # V2.2 隔夜高开过滤（Overnight Gap Filter）：开盘/集合竞价涨幅 > 2.5% → 自动作废原 breakout 追高触发价，转为观察
+            gap_rule = (plan.get("overnight_gap_filter") or {}) if isinstance(plan, dict) else {}
+            gap_pct = None
+            if quote:
+                try:
+                    op = float(quote.get("open") or 0.0)
+                    pc = float(quote.get("prev_close") or 0.0)
+                    if op > 0 and pc > 0:
+                        gap_pct = (op / pc - 1.0) * 100.0
+                except (TypeError, ValueError):
+                    gap_pct = None
+            max_gap = float((gap_rule or {}).get("max_open_gap_pct", 2.5))
+            first_batch = next((b for b in state["batches"] if not b["filled"] and b["shares"] > 0), None)
+            # 仅针对 breakout 追高模式（低吸/回踩模式本身不追高，高开超上沿会被追高上限拦截，不走本规则）
+            entry_mode = str((plan or {}).get("entry_mode") or (plan or {}).get("trigger_type") or "breakout")
+            gap_veto = bool(gap_pct is not None and gap_pct > max_gap and entry_mode == "breakout"
+                            and first_batch is not None and (first_batch.get("requires") in (None, "breakout")))
+            if gap_veto:
+                # 作废追高：今日不按原触发价买入，转为观察；仅记录一次（同一天幂等）
+                state["gap_veto_date"] = trade_date
+                state["gap_veto_open_gap_pct"] = round(gap_pct, 2)
+                state["notes"] = list(state.get("notes") or []) + [f"{trade_date} 隔夜高开 {gap_pct:+.2f}% > {max_gap:g}%：作废原突破追高触发价 {trigger:.2f}，转为观察/仅等回踩低吸"]
+                emit("gap_veto", "warning", f"隔夜高开过滤：{state['name']} 开盘涨幅 {gap_pct:+.2f}% > {max_gap:g}%，自动作废原 breakout 追高触发价 {trigger:.2f}，转为观察（不追高）")
+            elif price > upper:
                 emit("buy_skip", "info", f"现价 {price:.2f} 已高于追高上限 {upper:.2f}，不追高，继续观察（触发价 {trigger:.2f}）")
             elif price >= trigger:
                 bought_any = False
@@ -443,9 +485,8 @@ class PaperTrader:
             if not exited and state["trailing"].get("enabled", True) and gain_pct >= float(state["trailing"].get("activate_after_gain_pct", 8.0)):
                 peak = float(state["peak_close"])
                 peak_gain = (peak / close_based_avg - 1.0) * 100.0 if close_based_avg > 0 else 0.0
-                trail_dist = float(state["trailing"].get("trail_distance_pct", 5.0))
-                if peak_gain >= float(state["trailing"].get("tighten_after_gain_pct", 15.0)):
-                    trail_dist = float(state["trailing"].get("tighten_distance_pct", trail_dist))
+                # V2.2 ATR 自适应移动止盈：clamp(1.2×ATR%, 4%, 8%)；无 atr_pct 时退回配置的固定回撤
+                trail_dist = self._adaptive_trailing_distance(state, state.get("atr_pct"), gain_pct)
                 trail_line = round(peak * (1.0 - trail_dist / 100.0), 2)
                 state["trailing_line"] = trail_line
                 if price <= trail_line:

@@ -124,7 +124,14 @@ class AppService:
                 market = ctx.load_market(snapshot=snap)
                 regime["v2_market"] = {"regime": market.get("regime"), "score": market.get("score"), "allow_long": market.get("allow_long"),
                                        "summary": market.get("summary"), "block_reasons": market.get("block_reasons"),
-                                       "breadth": market.get("breadth"), "indices": market.get("indices")}
+                                       "breadth": market.get("breadth"), "indices": market.get("indices"),
+                                       # V2.2：量能比、炸板率、情绪熔断信号（force_dip_only 由计划层强制转为低吸）
+                                       "volume_ratio_5d": market.get("volume_ratio_5d"), "broken_board_rate": market.get("broken_board_rate"),
+                                       "force_dip_only": bool(market.get("force_dip_only")), "dip_only_reasons": market.get("dip_only_reasons") or []}
+                # 把情绪熔断信号透传给计划层（不禁止开仓，只禁止 breakout 追高）
+                regime["force_dip_only"] = bool(market.get("force_dip_only"))
+                regime["volume_ratio_5d"] = market.get("volume_ratio_5d")
+                regime["broken_board_rate"] = market.get("broken_board_rate")
                 # 市场广度不满足做多条件时，即便指数在 MA20 上方也禁止新开仓（降为 reduce/empty）
                 if not market.get("allow_long", True):
                     regime["allow_new_positions"] = False
@@ -154,6 +161,9 @@ class AppService:
             m = rec.get("metrics")
             if isinstance(m, dict) and m.get("stage") is not None:
                 m["market_blocked"] = v2_blocked or bool(m.get("watch_only"))
+                # V2.2 情绪熔断：force_dip_only 透传到每个候选（计划层据此禁止 breakout，仅允许低吸）
+                if regime.get("force_dip_only") or stats.get("market", {}).get("force_dip_only"):
+                    m["force_dip_only"] = True
         # 研究用观察名单（市场禁止做多时的降级输出）：只保存为候选观察，不生成交易计划、不占资金
         watch_records = [r for r in records if (r.get("metrics") or {}).get("watch_only")]
         plan_records = [r for r in records if not (r.get("metrics") or {}).get("watch_only")]

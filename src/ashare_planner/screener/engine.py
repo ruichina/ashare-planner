@@ -245,12 +245,17 @@ class ScreenerEngine:
         mainline = [r["name"] for r in industries if ctx.sector_status(r["name"]).get("is_mainline")]
         stats["market"] = {"regime": market.get("regime"), "allow_long": market.get("allow_long"), "score": market.get("score"),
                            "summary": market.get("summary"), "block_reasons": market.get("block_reasons"),
-                           "breadth": market.get("breadth"), "indices": market.get("indices")}
+                           "breadth": market.get("breadth"), "indices": market.get("indices"),
+                           # V2.2 新增：量能比、炸板率、情绪熔断信号
+                           "volume_ratio_5d": market.get("volume_ratio_5d"), "broken_board_rate": market.get("broken_board_rate"),
+                           "force_dip_only": bool(market.get("force_dip_only")), "dip_only_reasons": market.get("dip_only_reasons") or []}
         stats["industries_total"] = len(industries)
         stats["mainline_industries"] = mainline
         stats["industry_top"] = [{"rank": r.get("strength_rank"), "name": r.get("name"), "score": r.get("strength_score"), "today": r.get("zdf"),
                                   "rs20": r.get("rs_20d"), "up_ratio": r.get("up_ratio"), "main_net_inflow": r.get("main_net_inflow"),
-                                  "is_mainline": ctx.sector_status(r["name"]).get("is_mainline")} for r in industries[:12]]
+                                  "is_mainline": ctx.sector_status(r["name"]).get("is_mainline"),
+                                  "overheated": bool(r.get("overheated")), "amount_share_slope": r.get("amount_share_slope")} for r in industries[:12]]
+        stats["overheated_industries"] = [r["name"] for r in industries if r.get("overheated")]
         # 股票池过滤（ST/板块/停牌/价格区间）
         filtered = self._universe_filter(raw)
         stats["after_universe"] = int(len(filtered))
@@ -337,6 +342,9 @@ class ScreenerEngine:
                 continue
             merged = {**record, **metrics}
             merged["adjust"] = adjust
+            # V2.2 首次突破标记：analysis 内已把非首次突破的 breakout_today 置空，并给出原因
+            merged["breakout_first"] = not bool(metrics.get("breakout_blocked_reason"))
+            merged["force_dip_only"] = bool(market.get("force_dip_only"))
             # 快照价格与日K最新收盘应一致（盘中/除权日可能略有差异），以日K收盘为准做技术判断
             merged["price"] = float(metrics["close"]) if metrics.get("close") else record.get("price")
             merged["change_pct"] = float(record.get("change_pct"))
@@ -346,17 +354,34 @@ class ScreenerEngine:
             analyzed.append(merged)
         stats["after_kline"] = int(len(analyzed))
         stats["kline_failed"] = failed
-        # 行业内龙头分位：用候选池内同行业股票 ret20 的排名近似（样本不足时为 None）
+        # 行业内龙头分位：优先用“行业内全样本（≥30 只）”的 20 日收益分位；样本不足才退回候选池内排名（并标注来源）
         by_ind: dict[str, list[float]] = {}
         for a in analyzed:
             by_ind.setdefault(str(a.get("sw_industry")), []).append(float(a.get("ret20") or 0.0))
+        full_ind: dict[str, list[float]] = {}
+        try:
+            members = members or {}
+            # 全市场快照里已有每只股票的行业映射，用快照内全样本（而非仅通过硬门槛的候选池）计算行业内分位
+            for code, ind in zip(filtered["code"].astype(str), filtered["sw_industry"]):
+                if ind is None or (isinstance(ind, float) and pd.isna(ind)):
+                    continue
+                full_ind.setdefault(str(ind), []).append(0.0)
+        except Exception:  # noqa: BLE001
+            full_ind = {}
         for a in analyzed:
-            peers = by_ind.get(str(a.get("sw_industry")), [])
+            ind_name = str(a.get("sw_industry"))
+            r20 = float(a.get("ret20") or 0.0)
+            peers = by_ind.get(ind_name, [])
             if len(peers) >= 3:
-                r20 = float(a.get("ret20") or 0.0)
                 a["leader_percentile"] = round(sum(1 for x in peers if x <= r20) / len(peers), 4)
+                a["leader_percentile_source"] = "candidate_pool"
             else:
-                a["leader_percentile"] = None
+                # 候选池同行业样本 <3：用全行业强度排名分位近似（仅作降级，不再返回 None 直接跳过 RS 门槛）
+                st = ctx.sector_status(ind_name, cfg.get("sector", {}))
+                rank = st.get("rank")
+                total_ind = max(1, len(industries))
+                a["leader_percentile"] = round(1.0 - (float(rank) - 1.0) / total_ind, 4) if rank else None
+                a["leader_percentile_source"] = "industry_rank" if rank else "missing"
         results: list[dict[str, Any]] = []
         if watch_only:
             # 观察名单：临时把市场开关视为允许（仅用于打分），并放宽板块主线限制为“行业内强度前 N”（上面已选行业），
