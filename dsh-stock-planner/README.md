@@ -57,6 +57,18 @@ DeepSeek Harness 插件：把本地 A 股选股与交易计划系统（`F:\选�
 - **前端**：`StockTable` 改为 `tableLayout: 'fixed'` + `<colgroup>` 百分比列宽（理由列约 20% 并允许换行/悬浮完整理由），股票列下补行业/涨跌幅/换手；`DashboardView` 默认自动选中第一只常驻双栏（列表 58% + 计划卡 42%）；`planState(plan, posByCode, marketStatus)` 接收顶部 `marketStatus`，`riskLocked` 时状态强制为灰色「风控锁定 / 禁止开仓」、仓位显示 0.0%，卡片同步显示锁定提示。
 - **验证**：`tests/test_v2_refactor.py` 覆盖真实阻力、真实 rr 降级、单日名额计数、实时熔断、低吸/突破切换、跨日过期；`tests/test_v2_strategy.py` 已按新语义更新。
 
+## V2.1 持仓策略方案（清仓 / 减仓 / 加仓 / 做T）
+
+- 新增 `src/ashare_planner/position_strategy.py`（纯函数）：`build_strategy()` 为每只真实持仓输出四类结构化方案：
+  - **清仓 `clear`**：现价 ≤ 止损价、跌破 MA20 且浮亏 ≤ −5%、放量跌破 20 日平台下沿等任一触发 → 清仓参考价/全部股数/预计实现盈亏/执行方式。
+  - **减仓 `reduce`**：三档目标分批（30%/40%/30%，台账止盈价作为第一目标优先）；盘中冲高回落、浮盈≥25% 且加速段锁利 1/3、浮盈≥5% 但跌破 MA20 减半；每档股数按整手向下取整，不足 1 手给出原因。
+  - **加仓 `add`**：市场闸门（`allow_new_positions` 且允许总仓位 > 30%）、趋势（站上 MA20/MA60、均线多头）、回踩 MA5/MA10/MA20 ±1.5% 不追高、浮亏 >3% 不摊薄、单票权重 <25%、总仓位 <80%、现金 >20% 底线；任一不满足列入 `blockers` 并展示原因；可行时给出首档/次档价、股数、金额、加仓后加权成本与新止损。
+  - **做 T `t_trade`**：持股 ≥200 股、5 日振幅 ≥2%、距止损 ≥1%、非涨跌停；优先**反 T**（底仓 1/3 先高抛后回补），给出高抛/回补价（现价×半振幅 与 MA5+0.5×ATR / MA10 取锚）、股数、预计价差、佣金+印花税+过户费+滑点估算与扣费后净收益、T+1 约束与失败应对；现金充足且现价处于日内低位时附正 T 备选。
+- `position_analysis.analyze_position()` 新增 `market/portfolio/strategy_cfg` 参数，返回 `strategy` 字段并保留 `t_ok/t_plan/t_reason` 兼容字段（由策略引擎填充）；`summarize_portfolio` 新增 `strategy_counts` 与「策略方案汇总」提示，`action_list` 带 `badges / strategy_summary`。
+- `bridge.action_position_analysis()` 传入大盘状态、真实台账现金/总资产与 `tracker.simulation` 费率、`trade_planner.risk_limits` 仓位约束。
+- 前端 `StrategyPanel`：逐股卡片新增四列策略面板（清仓/减仓/加仓/做T），显示可行徽章、关键价位、股数与金额、触发条件、不可加仓原因、做 T 费用与失败应对；操作清单「操作意见」列追加可行策略徽章；无策略字段时回退旧的单行做 T 文本。
+- 测试：新增 `tests/test_position_strategy.py`（8 项：清仓触发/深亏破位、减仓档位与触发、冲高回落/破位减半、加仓合规与各类 blocker、做T费用/T+1/涨停/不足200股/振幅不足/止损区、分析集成与组合汇总）；`real-portfolio.mjs` 增加 `strategy` 断言。
+
 ## 配置
 
 `cordis.patch.yml` 中 `stock-planner` 行的 `config.root` 指向引擎根目录；留空时插件自动识别为「本插件目录的上一级」（即仓库根目录，本机为 `F:/选股`）。优先级：环境变量 `ASHARE_PLANNER_ROOT` > `config.root` > 插件父目录；`ASHARE_PLANNER_PYTHON` 可指定解释器，默认使用 `<repo>/.venv/Scripts/python.exe`（Linux/macOS 为 `<repo>/.venv/bin/python`）。

@@ -500,25 +500,25 @@ def action_position_analysis(payload: dict[str, Any]) -> dict[str, Any]:
                     _q["is_today"] = bool(today and str(_q.get("quote_time") or "")[:10] == today)
             except Exception as exc:  # noqa: BLE001
                 quote_error = str(exc)[:120]
+            # 策略引擎参数：费率取 tracker.simulation 配置；组合约束取 trade_planner.risk_limits；策略阈值取 position_strategy（可选）
+            tp_cfg = service.config.get("trade_planner", {}) or {}
+            rl = tp_cfg.get("risk_limits", {}) or {}
+            sim_cfg = (service.config.get("tracker", {}) or {}).get("simulation", {}) or {}
+            strategy_cfg: dict[str, Any] = {**(service.config.get("position_strategy") or {})}
+            strategy_cfg["fees"] = {k: sim_cfg.get(k) for k in ("commission_rate", "min_commission_yuan", "stamp_duty_rate", "transfer_fee_rate", "slippage_bps") if sim_cfg.get(k) is not None}
+            portfolio_ctx: dict[str, Any] = {
+                "cash": _r(view.get("cash")) or 0.0, "market_value": _r(view.get("market_value")) or 0.0, "total_assets": _r(view.get("total_assets")) or 0.0,
+                "max_single_position_pct": float(rl.get("max_single_position_pct", 25.0)), "max_total_position_pct": float(rl.get("max_total_position_pct", 80.0)),
+                "min_cash_reserve_pct": float(rl.get("min_cash_reserve_pct", 20.0)),
+            }
             for p in positions:
                 q = quotes.get(p["code"]) or {}
                 ind, err = _fetch_indicators(service, p["code"], 120)
-                # 做T参考（沿用 action_advice 的口径：近5日平均振幅、持股≥200）
+                # 策略方案（清仓/减仓/加仓/做T）由 position_strategy 在 analyze_position 内统一生成；
+                # t_extra 不再由 bridge 自行用振幅拼凑，仅保留空占位（旧测试可显式传入覆盖）
                 t_extra: dict[str, Any] = {"t_ok": False, "t_plan": None, "t_reason": ""}
-                px = _r(q.get("price")) or _r(p.get("last_price")) or _r(p.get("cost_price")) or 0.0
-                swing = ind.get("swing_pct")
-                shares = int(p.get("shares") or 0)
-                if px > 0:
-                    if swing is not None and swing < 2.0:
-                        t_extra["t_reason"] = f"近 5 日平均振幅仅 {swing}%，日内价差不够覆盖手续费与滑点"
-                    elif shares < 200:
-                        t_extra["t_reason"] = f"持股 {shares} 股不足 200 股，拿不出 100 股做 T"
-                    else:
-                        use_swing = min(max(float(swing or 2.5), 1.2), 6.0)
-                        half = use_swing / 2.0
-                        t_shares = min(shares, int(shares // 3 // 100) * 100) or min(shares, 100)
-                        t_extra = {"t_ok": True, "t_plan": {"sell_price": _r(px * (1 + half / 100)), "buy_price": _r(px * (1 - half / 100)), "swing_pct": _r(use_swing), "t_shares": t_shares}, "t_reason": f"近 5 日平均振幅 {use_swing:.2f}%：高抛 {px * (1 + half / 100):.2f} / 回补 {px * (1 - half / 100):.2f}，用底仓 1/3（约 {t_shares} 股）做 T"}
-                item = position_analysis.analyze_position(p, quote=q, indicators=ind, mode=mode, index_chg=index_chg, t_extra=t_extra)
+                item = position_analysis.analyze_position(p, quote=q, indicators=ind, mode=mode, index_chg=index_chg, t_extra=t_extra,
+                                                          market=market, portfolio=portfolio_ctx, strategy_cfg=strategy_cfg)
                 if err:
                     item["kline_warning"] = err
                 if q:

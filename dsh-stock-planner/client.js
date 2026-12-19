@@ -1595,9 +1595,82 @@ window.__ModuleLoader__.load({
       ])
     }
 
+    /** V2.1: 四类结构化策略方案（清仓 / 减仓 / 加仓 / 做T）面板。 */
+    function StrategyPanel(props) {
+      const { strategy, mode } = props
+      if (!strategy) return null
+      const sClear = strategy.clear ?? {}
+      const sReduce = strategy.reduce ?? {}
+      const sAdd = strategy.add ?? {}
+      const sT = strategy.t_trade ?? {}
+      const box = (key, title, color, eligible, eligibleText, body) => h('div', { key, style: { background: C.bg2, border: `1px solid ${eligible ? color + '88' : C.border}`, borderRadius: 8, padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: 5, minWidth: 0 } }, [
+        h('div', { key: 'hd', style: { display: 'flex', alignItems: 'center', gap: 6 } }, [
+          h('span', { key: 't', style: { fontSize: 12.5, fontWeight: 700, color } }, title),
+          h('span', { key: 'b', style: { marginLeft: 'auto', fontSize: 10.5, padding: '0 6px', borderRadius: 999, border: `1px solid ${eligible ? color : C.border}`, color: eligible ? color : C.faint, background: eligible ? `${color}1a` : 'transparent', whiteSpace: 'nowrap' } }, eligibleText),
+        ]),
+        ...body,
+      ])
+      const line = (k, text, color, weight) => h('div', { key: k, style: { fontSize: 11.5, color: color ?? C.text, lineHeight: 1.6, fontWeight: weight ?? 400, wordBreak: 'break-word' } }, text)
+      const small = (k, text) => h('div', { key: k, style: { fontSize: 10.5, color: C.faint, lineHeight: 1.55, wordBreak: 'break-word' } }, text)
+      const mono = (k, text, color) => h('div', { key: k, style: { fontSize: 12, color: color ?? C.text, fontFamily: MONO, lineHeight: 1.6 } }, text)
+
+      // 清仓
+      const clearBody = [
+        mono('p', `清仓参考价 ${fixed(sClear.price)} · 全部 ${sClear.shares ?? 0} 股 · 预计 ${(sClear.pnl_amt ?? 0) >= 0 ? '+' : ''}${money(sClear.pnl_amt)} 元（${pct(sClear.pnl_pct)}）`, sClear.eligible ? C.up : C.text),
+        line('c', sClear.eligible ? `已触发：${(sClear.conditions ?? []).join('；')}` : (sClear.reason ?? '未触发'), sClear.eligible ? C.up : C.dim),
+        small('e', `执行：${sClear.execution ?? '—'}`),
+      ]
+      // 减仓
+      const tiers = sReduce.tiers ?? []
+      const triggered = sReduce.triggered ?? []
+      const reduceBody = [
+        triggered.length > 0 ? mono('tg', `已触发：${triggered.map((x) => `${x.trigger} → 减 ${x.shares} 股`).join('；')}`, C.warn) : null,
+        ...tiers.slice(0, 4).map((t, i) => mono(`t${i}`, `${t.hit ? '● ' : '○ '}${t.trigger} → 减 ${fixed(t.ratio * 100, 0)}%（${t.shares} 股，约 ${money(t.amount)} 元）`, t.hit ? C.warn : C.text)),
+        ...(sReduce.skipped ?? []).slice(0, 2).map((t, i) => small(`sk${i}`, `${t.trigger}：${t.note}`)),
+        tiers.length === 0 && (sReduce.skipped ?? []).length === 0 ? line('no', sReduce.reason ?? '暂无减仓档位', C.dim) : null,
+      ].filter(Boolean)
+      // 加仓
+      const addTiers = sAdd.tiers ?? []
+      const addBody = [
+        ...addTiers.slice(0, 2).map((t, i) => mono(`at${i}`, `${i === 0 ? '首档' : '次档'} ${fixed(t.price)} · ${fixed(t.ratio * 100, 0)}% → ${t.shares} 股 / ${money(t.amount)} 元${t.shares ? '' : '（不足 1 手）'}`, sAdd.eligible ? C.accent : C.dim)),
+        sAdd.new_avg_cost ? small('na', `首档加仓后：加权成本约 ${fixed(sAdd.new_avg_cost, 3)} 元 · 新止损参考 ${fixed(sAdd.new_stop)} 元（旧止损不变）`) : null,
+        sAdd.eligible
+          ? line('ok', `可加仓：${sAdd.reason ?? ''}`, C.accent)
+          : h('div', { key: 'bl', style: { display: 'flex', flexDirection: 'column', gap: 2 } }, [
+              h('div', { key: 'h', style: { fontSize: 11, color: C.warn, fontWeight: 600 } }, `不可加仓（${(sAdd.blockers ?? []).length} 项约束未通过）`),
+              ...(sAdd.blockers ?? []).slice(0, 4).map((b, i) => small(`b${i}`, `· ${b}`)),
+              (sAdd.blockers ?? []).length > 4 ? small('more', `… 另 ${sAdd.blockers.length - 4} 项`) : null,
+            ]),
+      ].filter(Boolean)
+      // 做T
+      const tBody = sT.eligible ? [
+        mono('p', `${sT.type_label ?? '反 T'} · 高抛 ${fixed(sT.sell_price)} → 回补 ${fixed(sT.buy_price)} · ${sT.shares} 股（底仓 ${fixed(sT.spread_pct)}% 价差）`, C.accent),
+        mono('n', `预计价差 +${money(sT.gross_profit)} 元 · 费用约 ${money(sT.est_fee)} 元 · 滑点约 ${money(sT.est_slippage)} 元 · 扣费后净收益约 ${money(sT.est_net_after_slippage)} 元`, (num(sT.est_net_after_slippage) ?? 0) >= 0 ? C.accent : C.warn),
+        small('a', `高抛锚：${sT.sell_anchor ?? '—'}；回补锚：${sT.buy_anchor ?? '—'}；5 日振幅 ${fixed(sT.swing_pct)}%`),
+        ...(sT.conditions ?? []).slice(1).map((c, i) => small(`c${i}`, c)),
+        sT.forward_t ? small('fwd', `正 T 备选：${sT.forward_t.note}`) : null,
+      ].filter(Boolean) : [
+        line('no', sT.reason ?? '当前不满足做 T 条件', C.dim),
+        ...(sT.blockers ?? []).map((b, i) => small(`b${i}`, `· ${b}`)),
+      ]
+      return h('div', { key: 'strategy', style: { marginTop: 8 } }, [
+        h('div', { key: 'hd', style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6, flexWrap: 'wrap' } }, [
+          h('span', { key: 't', style: { fontSize: 12, fontWeight: 700, color: C.accent } }, '策略方案 · 清仓 / 减仓 / 加仓 / 做T'),
+          ...(strategy.badges ?? []).map((b, i) => h(Badge, { key: `b${i}`, color: b.includes('清仓') ? C.up : b.includes('减仓') ? C.warn : b.includes('可加仓') || b.includes('可做T') ? C.accent : C.faint }, b)),
+          h('span', { key: 'm', style: { marginLeft: 'auto', fontSize: 10.5, color: C.faint } }, `${mode === 'intraday' ? '盘中口径' : '收盘口径'} · 规则化研究参考，不自动下单`),
+        ]),
+        h('div', { key: 'grid', style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: 8, alignItems: 'stretch' } }, [
+          box('clear', '清仓', C.up, !!sClear.eligible, sClear.eligible ? '已触发' : '未触发', clearBody),
+          box('reduce', '减仓', C.warn, !!sReduce.eligible, triggered.length ? '已触发' : (sReduce.eligible ? '可分批减' : '不可减'), reduceBody),
+          box('add', '加仓', C.accent, !!sAdd.eligible, sAdd.eligible ? '可加仓' : '不可加仓', addBody),
+          box('t', '做 T', C.accentDim, !!sT.eligible, sT.eligible ? '可做T' : '不可做T', tBody),
+        ]),
+      ])
+    }
+
     /** One position analysis card. */
     function AnalysisCard(props) {
-      const { item, onAdopt, adopting } = props
+      const { item, onAdopt, adopting, mode } = props
       const [open, setOpen] = React.useState(true)
       if (!item || item.ok === false) return h('div', { style: { fontSize: 12, color: C.warn, padding: '8px 10px', border: '1px solid rgba(251,191,36,0.3)', borderRadius: 8 } }, `${item?.name ?? ''} ${item?.code ?? ''}：${item?.error ?? '分析失败'}`)
       const v = item.verdict ?? {}
@@ -1621,6 +1694,7 @@ window.__ModuleLoader__.load({
         ]),
         h('div', { key: 'verdict', style: { marginTop: 8, padding: '8px 10px', background: C.bg2, borderRadius: 6, borderLeft: `3px solid ${tone}`, fontSize: 13, lineHeight: 1.65, color: C.text } }, v.one_liner ?? ''),
         h('div', { key: 'trig', style: { marginTop: 6, display: 'flex', gap: 6, flexWrap: 'wrap' } }, (v.triggers ?? []).map((x, i) => h('span', { key: i, style: { fontSize: 11.5, color: C.text, background: C.accentSoft, border: `1px solid ${C.accentDim}`, borderRadius: 4, padding: '2px 7px', lineHeight: 1.6 } }, x))),
+        item.strategy ? h(StrategyPanel, { key: 'strategy', strategy: item.strategy, mode: props.mode }) : null,
         h('div', { key: 'track' }, h(PriceTrack, { item })),
         h('div', { key: 'grid', style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1.15fr) minmax(0, 1fr)', gap: 10, alignItems: 'start' } }, [
           h('div', { key: 'left', style: { display: 'flex', flexDirection: 'column', gap: 8 } }, [
@@ -1631,7 +1705,7 @@ window.__ModuleLoader__.load({
             h('div', { key: 'src', style: { fontSize: 11, color: C.faint, fontFamily: MONO } }, `行情时间 ${q.quote_time || '—'} · 来源 ${q.source || '—'}${q.is_today === false ? ' · ⚠ 非当日实时（最近交易日收盘口径）' : ''} · 日K ${item.kline_date || '—'}${item.data_ok ? '' : ' · 指标不足'}`),
             h('div', { key: 'tech', style: { fontSize: 11.5, color: C.dim, fontFamily: MONO, lineHeight: 1.7 } }, `MA5 ${fixed(ind.ma5)} · MA10 ${fixed(ind.ma10)} · MA20 ${fixed(ind.ma20)} · MA60 ${fixed(ind.ma60)} · ATR ${fixed(ind.atr)} (${fixed(ind.atr_pct)}%) · 20日高/低 ${fixed(ind.high_20)}/${fixed(ind.low_20)} · 20日涨幅 ${pct(ind.ret20)}`),
             h('div', { key: 'stage', style: { fontSize: 11.5, color: C.dim, lineHeight: 1.6 } }, item.stage_text ?? ''),
-            item.t_ok && item.t_plan ? h('div', { key: 't', style: { fontSize: 11.5, color: C.dim, background: C.bg2, borderRadius: 6, padding: '6px 9px', lineHeight: 1.7 } }, [h('span', { key: 'l', style: { color: C.accent, fontWeight: 700 } }, '做T参考 '), h('span', { key: 'v', style: { fontFamily: MONO, color: C.text } }, `高抛 ${fixed(item.t_plan.sell_price)} / 回补 ${fixed(item.t_plan.buy_price)} · 振幅 ${fixed(item.t_plan.swing_pct)}% · 用底仓约 ${item.t_plan.t_shares} 股`), h('div', { key: 'w', style: { color: C.faint, fontSize: 11 } }, '高抛后若突破不回头可能接不回，只用底仓 1/3 做 T，底仓不动')]) : null,
+            !item.strategy && item.t_ok && item.t_plan ? h('div', { key: 't', style: { fontSize: 11.5, color: C.dim, background: C.bg2, borderRadius: 6, padding: '6px 9px', lineHeight: 1.7 } }, [h('span', { key: 'l', style: { color: C.accent, fontWeight: 700 } }, '做T参考 '), h('span', { key: 'v', style: { fontFamily: MONO, color: C.text } }, `高抛 ${fixed(item.t_plan.sell_price)} / 回补 ${fixed(item.t_plan.buy_price)} · 振幅 ${fixed(item.t_plan.swing_pct)}% · 用底仓约 ${item.t_plan.t_shares} 股`)]) : null,
           ]),
           h('div', { key: 'right', style: { display: 'flex', flexDirection: 'column', gap: 8 } }, [
             h('div', { key: 'tiles', style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(104px, 1fr))', gap: 6 } }, [
@@ -1778,7 +1852,10 @@ window.__ModuleLoader__.load({
             h('thead', { key: 'h' }, h('tr', {}, ['优先级', '股票', '操作意见', '综合评分', '现价', '盈亏', '建议止损', '一句话结论'].map((c, i) => h('th', { key: c, style: { textAlign: i >= 3 && i <= 6 ? 'right' : 'left', padding: '5px 6px', color: C.faint, fontWeight: 600, fontSize: 11, borderBottom: `1px solid ${C.borderStrong}`, whiteSpace: 'nowrap', background: C.bg2 } }, c)))),
             h('tbody', { key: 'b' }, data.action_list.map((x, i) => h('tr', { key: x.code, style: { boxShadow: `inset 3px 0 0 ${ANALYSIS_TONE[x.tone] ?? C.dim}` } }, [
               h('td', { key: 'i', style: td(C.faint) }, String(i + 1)), h('td', { key: 'n', style: td() }, [h('span', { key: 'c', style: { fontFamily: MONO, color: C.accent, marginRight: 6 } }, x.code), x.name]),
-              h('td', { key: 'a', style: td() }, h(Badge, { color: ANALYSIS_TONE[x.tone] ?? C.dim }, x.action_label)),
+              h('td', { key: 'a', style: td() }, h('div', { style: { display: 'flex', gap: 4, flexWrap: 'wrap' } }, [
+              h(Badge, { key: 'main', color: ANALYSIS_TONE[x.tone] ?? C.dim }, x.action_label),
+              ...(x.badges ?? []).filter((b) => !b.startsWith('不可')).map((b, j) => h(Badge, { key: `s${j}`, color: b.includes('清仓') ? C.up : b.includes('减仓') ? C.warn : C.accent }, b)),
+            ])),
               h('td', { key: 's', style: { ...td(C.text, 'right'), fontFamily: MONO } }, `${x.score ?? '—'} (${x.grade ?? '—'})`),
               h('td', { key: 'p', style: { ...td(C.text, 'right'), fontFamily: MONO } }, fixed(x.price)), h('td', { key: 'pn', style: { ...td(toneOf(x.pnl_pct), 'right'), fontFamily: MONO } }, pct(x.pnl_pct)),
               h('td', { key: 'sl', style: { ...td(C.warn, 'right'), fontFamily: MONO } }, fixed(x.stop_loss)),
@@ -1791,7 +1868,7 @@ window.__ModuleLoader__.load({
             h('span', { key: 't', style: { fontSize: 13, fontWeight: 700 } }, `逐股分析（${data.items.length} 只）`),
             h('span', { key: 'h', style: { fontSize: 11, color: C.faint } }, '每只持仓给出操作意见、触发条件、建议止损/三档止盈、五维评分与依据；可把建议价位采纳到真实持仓台账'),
           ]),
-          ...data.items.map((item) => h(AnalysisCard, { key: item.code, item, onAdopt: adopt, adopting })),
+          ...data.items.map((item) => h(AnalysisCard, { key: item.code, item, onAdopt: adopt, adopting, mode: data.mode })),
         ]) : null,
         data ? h('div', { key: 'disc', style: { fontSize: 11, color: C.faint, lineHeight: 1.65 } }, `⚠ ${data.disclaimer ?? ''} 盘中模式基于实时行情快照（行情时间 ${quoteTime}），收盘模式基于最近交易日收盘数据；盘中自动刷新间隔 30 秒，页面不可见时暂停。`) : null,
       ])

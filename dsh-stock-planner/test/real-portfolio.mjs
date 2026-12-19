@@ -175,6 +175,24 @@ try {
   assert.ok(av.overview && av.overview.market_value === 5514)
   assert.ok(Array.isArray(av.action_list) && av.action_list.length === 1)
   assert.ok(Array.isArray(av.alerts))
+  // V2.1 strategy plans: clear / reduce / add / t_trade for every analysed holding
+  const st = ai.strategy
+  assert.ok(st && typeof st === 'object', 'strategy block present')
+  for (const k of ['clear', 'reduce', 'add', 't_trade']) assert.ok(st[k] && typeof st[k] === 'object', `strategy.${k}`)
+  assert.ok(Array.isArray(st.badges) && st.badges.length >= 2)
+  assert.equal(typeof st.clear.eligible, 'boolean')
+  assert.equal(typeof st.add.eligible, 'boolean')
+  assert.ok(Array.isArray(st.add.tiers) && st.add.tiers.length === 2 && st.add.tiers[0].shares % 100 === 0)
+  assert.ok(Array.isArray(st.add.blockers) && st.add.blockers.length > 0, 'weak market must block adding')
+  assert.ok(av.strategy_counts && typeof av.strategy_counts.t_trade === 'number' && typeof av.strategy_counts.add === 'number')
+  assert.ok(av.action_list[0].badges && av.action_list[0].strategy_summary)
+  if (st.t_trade.eligible) {
+    assert.ok(st.t_trade.sell_price > st.t_trade.buy_price && st.t_trade.shares % 100 === 0)
+    assert.ok(st.t_trade.est_fee > 0 && st.t_trade.est_net === Math.round((st.t_trade.gross_profit - st.t_trade.est_fee) * 100) / 100)
+    assert.ok(st.t_trade.conditions.some((c) => c.includes('T+1')))
+  } else {
+    assert.ok(st.t_trade.reason && st.t_trade.reason.length > 0)
+  }
   const anIntraday = await post('/analysis', { mode: 'intraday' })
   assert.equal(anIntraday.json.value.mode, 'intraday')
   const anClose = await post('/analysis', { mode: 'close' })

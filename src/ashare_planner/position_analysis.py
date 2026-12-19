@@ -16,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from ashare_planner import position_levels as pl
+from ashare_planner import position_strategy as pst
 
 CN_TZ = timezone(timedelta(hours=8))
 
@@ -327,8 +328,13 @@ def _decide(price: float, cost: float, pnl_pct: float, stop: float, tp1: float, 
 
 # ------------------------------------------------------------------ per position
 def analyze_position(pos: dict[str, Any], quote: dict[str, Any] | None = None, indicators: dict[str, Any] | None = None,
-                     mode: str = "close", index_chg: float | None = None, t_extra: dict[str, Any] | None = None) -> dict[str, Any]:
-    """分析一只真实持仓。pos 为 real_portfolio 持仓视图；quote 为实时行情快照（可为空）；indicators 为日K指标。"""
+                     mode: str = "close", index_chg: float | None = None, t_extra: dict[str, Any] | None = None,
+                     market: dict[str, Any] | None = None, portfolio: dict[str, Any] | None = None,
+                     strategy_cfg: dict[str, Any] | None = None) -> dict[str, Any]:
+    """分析一只真实持仓。pos 为 real_portfolio 持仓视图；quote 为实时行情快照（可为空）；indicators 为日K指标。
+
+    除原有五维评分/止损止盈外，额外输出 strategy（清仓/减仓/加仓/做T 四类结构化方案，由 position_strategy 生成）。
+    """
     quote = quote or {}
     t_extra = t_extra or {}
     cost = _f(pos.get("cost_price")) or 0.0
@@ -360,8 +366,18 @@ def analyze_position(pos: dict[str, Any], quote: dict[str, Any] | None = None, i
     s_pf, n_pf = _profit_score(pnl_pct, has_stop)
     score = int(round(s_trend + s_mom + s_rs + s_rr + s_pf))
     grade, grade_label = _grade(score)
+    # 策略方案（清仓 / 减仓 / 加仓 / 做T）：由 position_strategy 统一生成
+    strategy = pst.build_strategy(pos, quote=quote, indicators=ind, levels=lv, mode=mode, market=market, portfolio=portfolio, cfg=strategy_cfg)
+    t_trade = strategy.get("t_trade") or {}
+    # 兼容旧字段 t_ok / t_plan / t_reason：优先用调用方显式传入的 t_extra（测试/旧接口），否则取策略引擎的做T结论
+    if t_extra.get("t_ok") and t_extra.get("t_plan"):
+        t_plan_out, t_ok_out, t_reason_out = t_extra.get("t_plan"), True, t_extra.get("t_reason") or ""
+    else:
+        t_ok_out = bool(t_trade.get("eligible"))
+        t_plan_out = ({"sell_price": t_trade.get("sell_price"), "buy_price": t_trade.get("buy_price"), "swing_pct": t_trade.get("swing_pct"), "t_shares": t_trade.get("shares")} if t_ok_out else None)
+        t_reason_out = t_trade.get("reason") or (t_extra.get("t_reason") or "")
     # 操作意见（带做T参考）
-    levels_for_decide = {"t_ok": bool(t_extra.get("t_ok")), "t_plan": t_extra.get("t_plan")}
+    levels_for_decide = {"t_ok": t_ok_out, "t_plan": t_plan_out}
     verdict = _decide(px, cost, pnl_pct, plan_stop, plan_tp1, tp2, ind, quote, mode, levels_for_decide, score)
     # 关键价位轨道
     high20, low20 = ind.get("high_20"), ind.get("low_20")
@@ -387,7 +403,8 @@ def analyze_position(pos: dict[str, Any], quote: dict[str, Any] | None = None, i
         "take_profit_targets": targets, "risk_reward_ratio": rr,
         "max_loss_amount": lv.get("max_loss_amount"), "locked_profit_at_stop": lv.get("locked_profit_at_stop"),
         "saved": {"stop_loss": pos.get("stop_loss"), "take_profit": pos.get("take_profit")},
-        "t_ok": bool(t_extra.get("t_ok")), "t_plan": t_extra.get("t_plan"), "t_reason": t_extra.get("t_reason"),
+        "strategy": strategy,
+        "t_ok": t_ok_out, "t_plan": t_plan_out, "t_reason": t_reason_out,
         "range": {"low": _r(rng_low), "high": _r(rng_high)},
         "indicators": ind, "reasons": reasons, "risks": risks,
         "data_ok": bool(lv.get("data_ok")), "kline_date": lv.get("kline_date"),
@@ -395,7 +412,7 @@ def analyze_position(pos: dict[str, Any], quote: dict[str, Any] | None = None, i
     }
 
 
-ACTION_ORDER = {"stop": 0, "reduce": 1, "take_profit": 2, "trim": 3, "watch": 4, "hold": 5}
+ACTION_ORDER = {"clear": 0, "stop": 0, "reduce": 1, "take_profit": 2, "trim": 3, "watch": 4, "hold": 5}
 MODE_LABELS = {"intraday": "盘中实时", "close": "收盘综合"}
 
 
@@ -437,6 +454,27 @@ def summarize_portfolio(portfolio: dict[str, Any], items: list[dict[str, Any]], 
             alerts.insert(0, {"level": "danger", "text": f"{len(urgent)} 只触发操作信号：{'、'.join(x['name'] + '(' + x['verdict']['action_label'] + ')' for x in urgent[:5])}"})
     if not market.get("allow_new_positions"):
         alerts.append({"level": "info", "text": "大盘环境当前不允许新开仓，以上操作仅针对已持仓的止盈/止损/减仓，不构成加仓建议"})
+    # 策略方案汇总：清仓/减仓/加仓/做T 各自可行数量（来自 position_strategy）
+    strategy_counts = {"clear": 0, "reduce": 0, "add": 0, "t_trade": 0}
+    for x in ok_items:
+        s = (x.get("strategy") or {}).get("summary") or {}
+        if s.get("clear"):
+            strategy_counts["clear"] += 1
+        if s.get("reduce"):
+            strategy_counts["reduce"] += 1
+        if s.get("add"):
+            strategy_counts["add"] += 1
+        if s.get("t_trade"):
+            strategy_counts["t_trade"] += 1
+    if ok_items:
+        parts = []
+        if strategy_counts["clear"]:
+            parts.append(f"需清仓 {strategy_counts['clear']} 只")
+        if strategy_counts["reduce"]:
+            parts.append(f"建议减仓 {strategy_counts['reduce']} 只")
+        parts.append(f"可加仓 {strategy_counts['add']} 只" + ("（大盘闸门未过）" if not market.get("allow_new_positions") and strategy_counts["add"] == 0 else ""))
+        parts.append(f"可做T {strategy_counts['t_trade']} 只")
+        alerts.append({"level": "info", "text": "策略方案汇总：" + " · ".join(parts)})
     stale = any((x.get("quote") or {}).get("is_today") is False for x in ok_items)
     if stale:
         qt = next((x.get("quote") or {}).get("quote_time") for x in ok_items if (x.get("quote") or {}).get("quote_time"))
@@ -456,7 +494,9 @@ def summarize_portfolio(portfolio: dict[str, Any], items: list[dict[str, Any]], 
             "avg_score": _r(sum(x.get("score") or 0 for x in ok_items) / len(ok_items), 1) if ok_items else None,
         },
         "action_counts": action_counts,
-        "action_list": [{"code": x["code"], "name": x["name"], "action": x["verdict"]["action"], "action_label": x["verdict"]["action_label"], "tone": x["verdict"]["tone"], "one_liner": x["verdict"]["one_liner"], "score": x.get("score"), "grade": x.get("grade"), "price": x.get("price"), "pnl_pct": x.get("pnl_pct"), "stop_loss": x.get("stop_loss")} for x in action_list],
+        "action_list": [{"code": x["code"], "name": x["name"], "action": x["verdict"]["action"], "action_label": x["verdict"]["action_label"], "tone": x["verdict"]["tone"], "one_liner": x["verdict"]["one_liner"], "score": x.get("score"), "grade": x.get("grade"), "price": x.get("price"), "pnl_pct": x.get("pnl_pct"), "stop_loss": x.get("stop_loss"),
+                         "badges": (x.get("strategy") or {}).get("badges") or [], "strategy_summary": (x.get("strategy") or {}).get("summary") or {}} for x in action_list],
+        "strategy_counts": strategy_counts,
         "alerts": alerts,
         "market": {k: market.get(k) for k in ("label", "state", "score", "allow_new_positions", "max_total_position_pct", "headline", "as_of")} if market else {},
         "items": ok_items,
