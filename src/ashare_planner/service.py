@@ -152,6 +152,8 @@ class AppService:
         candidates = self.screener.run(use_cache=use_cache, attach_sector=attach_sector)
         stats = dict(self.screener.last_stats)
         stats["regime"] = regime
+        batch_id = f"{date}@{self._now().strftime('%Y%m%d%H%M%S%f')}"
+        stats["batch_id"] = batch_id
         records: list[dict[str, Any]] = []
         if candidates is not None and not candidates.empty:
             records = candidates.to_dict("records")
@@ -172,18 +174,19 @@ class AppService:
         records = plan_records
         all_records = list(plan_records) + list(watch_records)
         # 保存选股结果（覆盖当日；含研究用观察名单）
-        self.storage.save_screen_run(date, all_records, stats)
+        self.storage.save_screen_run(date, all_records, stats, batch_id=batch_id)
+        # V2.5-Pro：先归档所有旧批次/旧交易日未触发的计划，再读取活跃计划生成今日组合。
+        # 否则前几天的 watching 旧票会占用今日仓位/风险预算，且同日重跑会误把旧批次计划当作“已有活跃计划”沿用。
+        try:
+            self.storage.expire_plans_before(date, batch_id)
+        except Exception as exc:  # noqa: BLE001
+            self.logger.warning("旧计划过期标记失败（不影响本次选股）: %s", exc)
         # 生成交易计划：只为可执行候选生成；观察名单不生成计划、不占资金
         existing = self.storage.get_active_plans()
         plans = self.planner.build_plans(records, regime, existing_plans=existing)
         stats["actionable_count"] = sum(1 for p in plans if p.get("actionable"))
-        self.storage.save_screen_run(date, all_records, stats)
-        saved = self.storage.save_plans(date, plans)
-        # V2.0 跨日计划隔离：非最新交易日生成、仍未触发的旧计划自动标记 expired（holding 保留）
-        try:
-            self.storage.expire_plans_before(date)
-        except Exception as exc:  # noqa: BLE001
-            self.logger.warning("旧计划过期标记失败（不影响本次选股）: %s", exc)
+        self.storage.save_screen_run(date, all_records, stats, batch_id=batch_id)
+        saved = self.storage.save_plans(date, plans, batch_id=batch_id)
         saved_map = {s["code"]: s for s in saved}
         for p in plans:
             info = saved_map.get(p["code"], {})
@@ -233,7 +236,7 @@ class AppService:
         if plan_rows:
             pd.DataFrame(plan_rows).to_csv(export_dir / f"plans_{date}.csv", index=False, encoding="utf-8-sig")
         return {"trade_date": date, "regime": regime, "stats": stats, "candidates": all_records, "plans": plans, "watchlist": watch_records,
-                "report_path": str(report_path), "saved": saved}
+                "report_path": str(report_path), "saved": saved, "batch_id": batch_id}
 
     # ---------- 2) 盘后持仓追踪复盘 ----------
     def run_after_close_track(self, *, trade_date: str | None = None, prices: dict[str, float] | None = None, use_cache: bool = True, write_report: bool = True, print_console: bool = True, use_color: bool = True) -> dict[str, Any]:

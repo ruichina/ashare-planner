@@ -402,27 +402,38 @@ class TradePlanner:
         if target_price <= trigger:
             target_price = _round_price(trigger + 1.5 * atr_ref) if atr_ref > 0 else _round_price(trigger * 1.05)
             target_basis = target_basis or f"现价 + 1.5×ATR（{atr_ref:.2f}）"
+        v25_cfg = ((self.config.get("v25") or {})
+                   or (((self.config.get("screener", {}) or {}).get("strategies", {}) or {}).get("mainline_leader_v2", {}) or {}).get("v25", {})
+                   or {})
         tp1_gain = round((target_price / trigger - 1.0) * 100.0, 2)
         targets: list[dict[str, Any]] = []
         # 第一档：真实阻力位
         rr1 = (target_price - trigger) / risk_per_share if risk_per_share > 0 else 0.0
         targets.append({"batch": 1, "gain_pct": tp1_gain, "price": _round_price(target_price), "reduce_ratio": float(tp_batches[0].get("reduce_ratio", 0.3)) if tp_batches else 0.3,
                         "risk_reward_ratio": round(rr1, 2), "basis": target_basis, "source": "resistance"})
-        # 第二档：下一档真实阻力（resistances[1]）若存在且高于第一目标，否则第一目标 + 1×ATR 量度
-        next_res = next((r for r in resistances if float(r.get("price") or 0) > target_price * 1.01), None)
-        tp2_price = float(next_res["price"]) if next_res else (target_price + max(atr_ref, target_price * 0.02))
-        tp2_basis = next_res["label"] + f" {float(next_res['price']):.2f}" if next_res else f"第一目标 + 1×ATR（{atr_ref:.2f}）"
-        rr2 = (tp2_price - trigger) / risk_per_share if risk_per_share > 0 else 0.0
-        targets.append({"batch": 2, "gain_pct": round((tp2_price / trigger - 1.0) * 100.0, 2), "price": _round_price(tp2_price), "reduce_ratio": float(tp_batches[1].get("reduce_ratio", 0.4)) if len(tp_batches) > 1 else 0.4,
-                        "risk_reward_ratio": round(rr2, 2), "basis": tp2_basis, "source": "resistance" if next_res else "atr"})
-        # 第三档：第一目标 + 2×ATR 量度（或 20 日高 × 1.05 取高者），仅作趋势延伸参考
-        tp3_price = max(tp2_price + max(atr_ref, tp2_price * 0.02), float(metrics.get("high_20") or tp2_price) * 1.05)
-        rr3 = (tp3_price - trigger) / risk_per_share if risk_per_share > 0 else 0.0
-        targets.append({"batch": 3, "gain_pct": round((tp3_price / trigger - 1.0) * 100.0, 2), "price": _round_price(tp3_price), "reduce_ratio": float(tp_batches[2].get("reduce_ratio", 0.3)) if len(tp_batches) > 2 else 0.3,
-                        "risk_reward_ratio": round(rr3, 2), "basis": f"第二目标 + 1×ATR / 20日高×1.05（趋势延伸参考）", "source": "atr_extension"})
-        min_rr_actual = min(t["risk_reward_ratio"] for t in targets)
-        first_rr = targets[0]["risk_reward_ratio"]
-        weighted_rr = sum(t["risk_reward_ratio"] * t["reduce_ratio"] for t in targets) / max(1e-9, sum(t["reduce_ratio"] for t in targets))
+        if v25_cfg.get("enabled") and bool(v25_cfg.get("trail_remainder_after_first_target", True)):
+            # V2.5：只在 2.2R 第一目标减首档（默认30%），不再设置死板的第二/三固定目标，
+            # 剩余仓位交给 engine 的 ATR 自适应移动止盈，让强趋势股充分奔跑。
+            targets[0]["trail_remainder"] = True
+            min_rr_actual = targets[0]["risk_reward_ratio"]
+            first_rr = targets[0]["risk_reward_ratio"]
+            weighted_rr = targets[0]["risk_reward_ratio"]
+        else:
+            # 第二档：下一档真实阻力（resistances[1]）若存在且高于第一目标，否则第一目标 + 1×ATR 量度
+            next_res = next((r for r in resistances if float(r.get("price") or 0) > target_price * 1.01), None)
+            tp2_price = float(next_res["price"]) if next_res else (target_price + max(atr_ref, target_price * 0.02))
+            tp2_basis = next_res["label"] + f" {float(next_res['price']):.2f}" if next_res else f"第一目标 + 1×ATR（{atr_ref:.2f}）"
+            rr2 = (tp2_price - trigger) / risk_per_share if risk_per_share > 0 else 0.0
+            targets.append({"batch": 2, "gain_pct": round((tp2_price / trigger - 1.0) * 100.0, 2), "price": _round_price(tp2_price), "reduce_ratio": float(tp_batches[1].get("reduce_ratio", 0.4)) if len(tp_batches) > 1 else 0.4,
+                            "risk_reward_ratio": round(rr2, 2), "basis": tp2_basis, "source": "resistance" if next_res else "atr"})
+            # 第三档：第一目标 + 2×ATR 量度（或 20 日高 × 1.05 取高者），仅作趋势延伸参考
+            tp3_price = max(tp2_price + max(atr_ref, tp2_price * 0.02), float(metrics.get("high_20") or tp2_price) * 1.05)
+            rr3 = (tp3_price - trigger) / risk_per_share if risk_per_share > 0 else 0.0
+            targets.append({"batch": 3, "gain_pct": round((tp3_price / trigger - 1.0) * 100.0, 2), "price": _round_price(tp3_price), "reduce_ratio": float(tp_batches[2].get("reduce_ratio", 0.3)) if len(tp_batches) > 2 else 0.3,
+                            "risk_reward_ratio": round(rr3, 2), "basis": f"第二目标 + 1×ATR / 20日高×1.05（趋势延伸参考）", "source": "atr_extension"})
+            min_rr_actual = min(t["risk_reward_ratio"] for t in targets)
+            first_rr = targets[0]["risk_reward_ratio"]
+            weighted_rr = sum(t["risk_reward_ratio"] * t["reduce_ratio"] for t in targets) / max(1e-9, sum(t["reduce_ratio"] for t in targets))
         actionable = True
         # 真实盈亏比门槛：第一目标 rr < min_real_risk_reward(1.5) → 降级为观察（不生成可执行建仓建议），绝不倒推凑数
         if first_rr < real_rr_floor - 1e-9:
@@ -583,7 +594,11 @@ class TradePlanner:
         today = str((market_regime or {}).get("as_of") or (market_regime or {}).get("trade_date") or "")
         if not today:
             today = datetime.now().strftime("%Y-%m-%d")
-        new_today = sum(1 for p in existing if _is_active(p) and (str(p.get("trade_date") or p.get("run_date") or p.get("created_at") or "")[:10] == today))
+        # 单日新开仓名额严格按“同一自然日/交易日”去重：数据库回读的计划要同时检查 run_date/trade_date/created_at，
+        # 不能因计划 trade_date 与市场 as_of 相差一天而漏计，否则重复运行会再放行第 3 只。
+        def _plan_day(p: dict[str, Any]) -> set[str]:
+            return {str(p.get(k) or "")[:10] for k in ("run_date", "trade_date", "created_at") if p.get(k)}
+        new_today = sum(1 for p in existing if _is_active(p) and today in _plan_day(p))
         # 实时风控熔断：大盘禁止新开仓 / 总仓位上限 ≤ 0 / 状态为空仓或降仓 → 全部新计划强制不可执行、仓位归零
         regime_state = str((market_regime or {}).get("state") or "").lower()
         regime_label = str((market_regime or {}).get("label") or "")

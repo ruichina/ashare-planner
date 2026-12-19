@@ -9,6 +9,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 
@@ -161,17 +162,136 @@ def is_first_breakout(df: pd.DataFrame, idx: int, lookback: int = 30, max_gain_p
     return True, ""
 
 
+def _detect_pullback_v25(df: pd.DataFrame, idx: int, cfg: dict[str, Any]) -> dict[str, Any] | None:
+    """V2.5 纯化回踩：近 12 日内放量突破 20 日箱体，或站稳中短期多头均线；
+    随后缩量回踩 MA10 / 突破位 ±2% 区间，且当日收阳或下影线承接。
+
+    只使用 idx 及之前的数据（无未来函数）；仅在 cfg.v25.enabled 时由 analyze_frame 调用。
+    """
+    pcfg = ((cfg.get("v25") or {}).get("pullback") or {})
+    lookback = max(1, int(pcfg.get("lookback_days", 12)))
+    box_days = max(5, int(pcfg.get("box_days", 20)))
+    box_max_range = float(pcfg.get("box_max_range_pct", 25.0))
+    breakout_buffer = float(pcfg.get("breakout_buffer_pct", 0.0))
+    breakout_vr_min = float(pcfg.get("breakout_volume_ratio_min", 1.3))
+    align_days = max(1, int(pcfg.get("ma_align_days", 2)))
+    shrink_max = float(pcfg.get("shrink_volume_max", 1.0))
+    tol = float(pcfg.get("support_tolerance_pct", 2.0))
+    min_lower_shadow = float(pcfg.get("min_lower_shadow_ratio", 0.8))
+
+    row = df.iloc[idx]
+    close = _num(row.get("close"))
+    openp = _num(row.get("open"))
+    low = _num(row.get("low"))
+    if close <= 0 or low <= 0 or idx < 1:
+        return None
+    vr_now = _num(row.get("volume_ratio_20"), 0.0)
+    if vr_now > shrink_max:
+        return None
+    lower_ratio = _num(row.get("lower_shadow_ratio"), 0.0)
+    # 止跌企稳：收阳，或下影线相对实体明显（下影线承接）
+    if not (close > openp or lower_ratio >= min_lower_shadow):
+        return None
+
+    highs = df["high"].to_numpy(dtype=float, copy=False)
+    lows = df["low"].to_numpy(dtype=float, copy=False)
+    closes = df["close"].to_numpy(dtype=float, copy=False)
+    vols = df["volume_ratio_20"].to_numpy(dtype=float, copy=False)
+    m5s = df["ma5"].to_numpy(dtype=float, copy=False)
+    m10s = df["ma10"].to_numpy(dtype=float, copy=False)
+    m20s = df["ma20"].to_numpy(dtype=float, copy=False)
+    ma10_now = _num(row.get("ma10"))
+
+    recent: list[dict[str, Any]] = []
+    start_j = max(idx - lookback, 1)
+    for j in range(idx - 1, start_j - 1, -1):
+        cj = float(closes[j])
+        if not math.isfinite(cj) or cj <= 0:
+            continue
+        # A) 放量突破 20 日箱体（不含突破日前的20日箱体）
+        if j >= box_days:
+            seg_hi = highs[j - box_days:j]
+            seg_lo = lows[j - box_days:j]
+            if seg_hi.size >= box_days:
+                box_high = float(np.nanmax(seg_hi))
+                box_low = float(np.nanmin(seg_lo))
+                if box_low > 0 and box_high > 0 and (box_high / box_low - 1.0) * 100.0 <= box_max_range:
+                    vrj = float(vols[j]) if math.isfinite(float(vols[j])) else 0.0
+                    if cj > box_high * (1.0 + breakout_buffer / 100.0) and vrj >= breakout_vr_min:
+                        recent.append({"j": j, "kind": "box_breakout", "label": "放量突破20日箱体",
+                                       "level": round(box_high, 2), "vr": round(vrj, 2)})
+        # B) 连续 align_days 日站稳中短期多头均线：MA5≥MA10≥MA20 且收盘≥MA10
+        if j - align_days + 1 >= 0:
+            aligned = True
+            for t in range(j - align_days + 1, j + 1):
+                a5, a10, a20, ct = float(m5s[t]), float(m10s[t]), float(m20s[t]), float(closes[t])
+                if not (math.isfinite(a5) and math.isfinite(a10) and math.isfinite(a20) and math.isfinite(ct)
+                        and a5 >= a10 >= a20 and ct >= a10):
+                    aligned = False
+                    break
+            if aligned:
+                recent.append({"j": j, "kind": "ma_alignment", "label": "站稳中短期多头均线",
+                               "level": round(float(m10s[j]), 2),
+                               "vr": round(float(vols[j]), 2) if math.isfinite(float(vols[j])) else 0.0})
+    if not recent:
+        return None
+
+    for trig in recent:
+        levels: list[tuple[str, float]] = [("MA10", ma10_now)]
+        if trig["kind"] == "box_breakout":
+            levels.append(("突破位", float(trig["level"])))
+        cands: list[tuple[float, str, float]] = []
+        for label, level in levels:
+            if not (math.isfinite(level) and level > 0):
+                continue
+            dist = abs(close / level - 1.0) * 100.0
+            # 收盘在支撑 ±tol 区间内，且当日最低价触及或回踩到该区间
+            if dist <= tol and low <= level * (1.0 + tol / 100.0) and close >= level * (1.0 - tol / 100.0):
+                cands.append((dist, label, level))
+        if not cands:
+            continue
+        cands.sort(key=lambda z: (z[0], 0 if z[1] == "MA10" else 1))
+        _, sup_label, sup_level = cands[0]
+        post_high = float(np.nanmax(highs[int(trig["j"]): idx + 1]))
+        if not math.isfinite(post_high) or close >= post_high:
+            continue  # 仍贴在阶段最高位，不算回踩
+        breakout_level = float(trig["level"]) if trig["kind"] == "box_breakout" else float(sup_level)
+        return {
+            "support": round(float(sup_level), 2),
+            "support_label": sup_label,
+            "breakout_level": round(breakout_level, 2),
+            "days_ago": int(idx - int(trig["j"])),
+            "shrink_volume_ratio": round(vr_now, 2),
+            "post_high": round(post_high, 2),
+            "trigger_type": trig["kind"],
+            "trigger_label": trig["label"],
+            "trigger_vr": float(trig["vr"]),
+        }
+    return None
+
+
 def analyze_stock(bars: pd.DataFrame, cfg: dict[str, Any]) -> dict[str, Any] | None:
-    """对单只股票日K做 v2 分析，返回指标/阶段/形态/量价/风险信息；数据不足返回 None。"""
+    """兼容入口：输入单只股票截至当日的日K（升序），计算指标后评估最后一根。"""
     if bars is None or len(bars) < 65:
+        return None
+    rcfg = cfg.get("risk", {}) or {}
+    df = compute_v2_frame(bars, int(rcfg.get("atr_period", 14)))
+    return analyze_frame(df, len(df) - 1, cfg)
+
+
+def analyze_frame(df: pd.DataFrame, idx: int, cfg: dict[str, Any]) -> dict[str, Any] | None:
+    """在已由 compute_v2_frame 全量计算好的帧上评估绝对下标 idx（只读 idx 及之前，无未来函数）。
+
+    回测逐日评估复用同一份全量因子帧，避免每天对不断增长的历史切片重复做 rolling 计算。
+    """
+    idx = int(idx)
+    if df is None or len(df) < 65 or idx < 64 or idx >= len(df):
         return None
     tcfg = cfg.get("trend", {}) or {}
     vcfg = cfg.get("volume_price", {}) or {}
     rcfg = cfg.get("risk", {}) or {}
-    df = compute_v2_frame(bars, int(rcfg.get("atr_period", 14)))
-    idx = len(df) - 1
-    row = df.iloc[-1]
-    prev = df.iloc[-2]
+    row = df.iloc[idx]
+    prev = df.iloc[idx - 1]
     close = _num(row["close"])
     if close <= 0 or math.isnan(close):
         return None
@@ -220,6 +340,7 @@ def analyze_stock(bars: pd.DataFrame, cfg: dict[str, Any]) -> dict[str, Any] | N
 
     # ---- 形态：突破 / 回踩 / 二次突破 ----
     breakout_today = detect_breakout(df, idx, cfg)
+    breakout_raw_today = breakout_today
     # V2.2 突破限流：近 30 日无涨停且无 >7% 大阳线（首次平台突破）才允许 breakout；否则降级（不标记 breakout）
     breakout_blocked_reason = ""
     # breakout_filter.enabled=False 仅供回测“重构前”对照使用（V2.1 没有首次突破限流）；实盘默认启用
@@ -261,6 +382,15 @@ def analyze_stock(bars: pd.DataFrame, cfg: dict[str, Any]) -> dict[str, Any] | N
         if holds and near_support and vr20 <= shrink_max and stable:
             pullback_info = {"support": round(support_ref, 2), "breakout_level": b_level, "days_ago": days_ago,
                              "shrink_volume_ratio": round(vr20, 2), "post_high": round(post_high, 2)}
+    # V2.5 纯化回踩：显式启用 v25 时，用更宽松的“12日内突破/站稳均线→缩量回踩MA10或突破位±2%→收阳或下影线承接”
+    # 口径覆盖旧严格判定；未启用时默认 V2.2/V2.3/V2.4 行为完全不变。
+    if (cfg.get("v25") or {}).get("enabled"):
+        v25_pb = _detect_pullback_v25(df, idx, cfg)
+        if v25_pb is not None:
+            pullback_info = v25_pb
+            recent_breakout = {"breakout_level": v25_pb["breakout_level"], "days_ago": v25_pb["days_ago"]}
+        else:
+            pullback_info = None
     # 二次突破：过去 max_days 内有过突破，今日收盘创近5日新高且放量
     second_breakout = False
     if recent_breakout is not None and breakout_today is None:
@@ -312,6 +442,17 @@ def analyze_stock(bars: pd.DataFrame, cfg: dict[str, Any]) -> dict[str, Any] | N
         stage = "acceleration"
     else:
         stage = "early"
+    # 未应用“首次突破限流”前的原始结构阶段（仅用于诊断切片，不参与实盘打分）
+    stage_raw = stage
+    if trend_ok and not exhausted:
+        if breakout_raw_today is not None or second_breakout:
+            stage_raw = "breakout"
+        elif pullback_info is not None:
+            stage_raw = "pullback"
+        elif ret20 >= 18.0 or (distance_ma20 >= 7.0 and ret5 >= 8.0):
+            stage_raw = "acceleration"
+        else:
+            stage_raw = "early"
     stage_labels = {"early": "上涨初期", "breakout": "主升浪突破", "pullback": "突破回踩", "acceleration": "加速期",
                     "exhaustion": "衰竭期", "downtrend": "趋势未确认"}
     stage_weights = tcfg.get("stage_weights", {}) or {}
@@ -356,6 +497,130 @@ def analyze_stock(bars: pd.DataFrame, cfg: dict[str, Any]) -> dict[str, Any] | N
     cost_pct = 0.35  # 佣金+印花税+滑点估算（双边）
     expected_value = win_rate * target_gain - (1.0 - win_rate) * stop_pct - cost_pct
 
+    # ---- V2.3 候选口径（仅显式启用 v23.enabled 时生效；默认 V2.2 行为完全不变） ----
+    v23 = cfg.get("v23") or {}
+    r23 = v23.get("risk") or {}
+    if v23.get("enabled") and r23.get("enabled", True):
+        k23 = float(r23.get("atr_stop_k", 1.5))
+        atr_stop_v23 = entry_trigger - k23 * atr if atr > 0 else support_price
+        stop_mode = str(r23.get("stop_mode", "closer"))
+        if stop_mode == "atr":
+            base_stop = atr_stop_v23
+        elif stop_mode == "support_buffer":
+            base_stop = support_price * (1.0 - float(r23.get("support_buffer_pct", 1.0)) / 100.0)
+        else:
+            # 与 V2.2 取更宽保护价相反：取结构支撑与 ATR 止损中更近（更高）的一个，再夹在最小/最大止损带内
+            base_stop = max(support_price, atr_stop_v23)
+        base_stop = min(base_stop, entry_trigger * 0.999)
+        alt_dist = (entry_trigger - base_stop) / entry_trigger * 100.0 if entry_trigger > 0 else 9.0
+        alt_dist = min(max(alt_dist, float(r23.get("min_stop_pct", 2.5))), float(r23.get("max_stop_pct", 6.0)))
+        stop_price = entry_trigger * (1.0 - alt_dist / 100.0)
+        stop_pct = alt_dist
+        atr_stop = atr_stop_v23
+        target_mode = str(r23.get("target_mode", "atr"))
+        tk = float(r23.get("target_atr_k", 2.6))
+        cap_pct = float(r23.get("target_cap_pct", 20.0))
+        floor_pct = float(r23.get("target_floor_pct", 4.0))
+        if target_mode == "resistance2":
+            second = float(resistances[1]["price"]) if len(resistances) >= 2 else None
+            cand = second if second is not None else entry_trigger + tk * atr
+            cand_gain = (cand / entry_trigger - 1.0) * 100.0 if entry_trigger > 0 else 0.0
+            if cand_gain > cap_pct:
+                cand_gain = min(max(tk * (atr / entry_trigger * 100.0), floor_pct), cap_pct)
+                cand = entry_trigger * (1.0 + cand_gain / 100.0)
+            target_price, target_gain = cand, cand_gain
+            target_basis = f"V2.3 第二阻力/ATR 扩展目标（上限 {cap_pct:g}%）"
+        else:
+            vol_gain = tk * (atr / entry_trigger * 100.0) if atr > 0 else floor_pct
+            target_gain = min(max(vol_gain, floor_pct), cap_pct)
+            target_price = entry_trigger * (1.0 + target_gain / 100.0)
+            near = (f"{first_res['label']} {float(first_res['price']):.2f}（+{(float(first_res['price']) / entry_trigger - 1.0) * 100.0:.1f}%）"
+                    if first_res is not None else "无")
+            target_basis = f"V2.3 波动量度目标 {tk:g}×ATR（夹在 {floor_pct:g}%~{cap_pct:g}%）；最近真实阻力 {near} 仅作分批止盈/压力参考"
+        rr = (target_price - entry_trigger) / (entry_trigger - stop_price) if (entry_trigger - stop_price) > 0 else 0.0
+        win_rate = float(r23.get("win_rate", rcfg.get("default_win_rate", 0.40)))
+        by_stage = r23.get("win_rate_by_stage") or {}
+        if stage in by_stage:
+            win_rate = float(by_stage[stage])
+        expected_value = win_rate * target_gain - (1.0 - win_rate) * stop_pct - cost_pct
+
+    # ---- V2.4 狙击口径（仅显式启用 v24.enabled；默认 V2.2 行为完全不变） ----
+    v24 = cfg.get("v24") or {}
+    r24 = v24.get("risk") or {}
+    if v24.get("enabled") and r24.get("enabled", True):
+        k24 = float(r24.get("atr_stop_k", 1.5))
+        atr_stop_v24 = entry_trigger - k24 * atr if atr > 0 else support_price * 0.95
+        support_buffer24 = float(r24.get("support_buffer_pct", 1.5)) / 100.0
+        # 用户指定口径：min(结构支撑位*0.985, 买入价-1.5*ATR)；随后用硬上限压低最宽止损
+        raw_stop24 = min(support_price * (1.0 - support_buffer24), atr_stop_v24)
+        raw_stop24 = min(raw_stop24, entry_trigger * 0.999)
+        cap_stop24 = float(r24.get("max_stop_pct", 5.5))
+        cap_stop_price24 = entry_trigger * (1.0 - cap_stop24 / 100.0)
+        stop_price = max(raw_stop24, cap_stop_price24)
+        stop_price = min(stop_price, entry_trigger * 0.999)
+        stop_pct = (entry_trigger - stop_price) / entry_trigger * 100.0 if entry_trigger > 0 else cap_stop24
+        atr_stop = atr_stop_v24
+        risk_per_share24 = entry_trigger - stop_price
+        target_r24 = float(r24.get("target_r_multiple", 2.0))
+        target_2r24 = entry_trigger + target_r24 * risk_per_share24 if risk_per_share24 > 0 else entry_trigger * (1.0 + float(r24.get("target_floor_pct", 4.0)) / 100.0)
+        min_r24 = float(r24.get("target_min_r", 2.0))
+        max_r24 = float(r24.get("target_max_r", 2.5))
+        max_gain24 = float(r24.get("target_max_gain_pct", 15.0))
+        res24 = []
+        for item in resistances or []:
+            try:
+                p24 = float(item.get("price"))
+            except (TypeError, ValueError, AttributeError):
+                continue
+            if entry_trigger > 0 and p24 > entry_trigger * 1.005 and risk_per_share24 > 0:
+                mult24 = (p24 - entry_trigger) / risk_per_share24
+                gain24 = (p24 / entry_trigger - 1.0) * 100.0
+                if min_r24 <= mult24 <= max_r24 and gain24 <= max_gain24:
+                    res24.append((p24, mult24, item))
+        if res24:
+            target_price, chosen_mult24, chosen_item24 = min(res24, key=lambda z: abs(z[0] - target_2r24))
+            target_basis = f"V2.4 技术压力位 {chosen_item24.get('label')} {target_price:.2f}（{chosen_mult24:.2f}R）与 {target_r24:g}×实际止损（{target_2r24:.2f}）平衡"
+        else:
+            target_price = target_2r24
+            target_basis = f"V2.4 {target_r24:g}×实际止损幅度量度目标（{min_r24:g}~{max_r24:g}R 内无真实技术压力位，{target_price:.2f}）"
+        max_target_price24 = entry_trigger * (1.0 + max_gain24 / 100.0)
+        if target_price > max_target_price24:
+            target_price = max_target_price24
+        target_gain = (target_price / entry_trigger - 1.0) * 100.0 if entry_trigger > 0 else 0.0
+        rr = (target_price - entry_trigger) / risk_per_share24 if risk_per_share24 > 0 else 0.0
+        win_rate = float(r24.get("win_rate", rcfg.get("default_win_rate", 0.40)))
+        expected_value = win_rate * target_gain - (1.0 - win_rate) * stop_pct - cost_pct
+
+    # ---- V2.5 纯化回踩口径（仅显式启用 v25.enabled；默认 V2.2 行为完全不变） ----
+    v25 = cfg.get("v25") or {}
+    r25 = v25.get("risk") or {}
+    if v25.get("enabled") and r25.get("enabled", True):
+        k25 = float(r25.get("atr_stop_k", 1.8))
+        atr_stop_v25 = entry_trigger - k25 * atr if atr > 0 else support_price * 0.95
+        support_buffer25 = float(r25.get("support_buffer_pct", 1.5)) / 100.0
+        # 取消 5.5% 硬截断：先取结构支撑与 1.8×ATR 中更宽的保护价（更靠近下方的那一个），
+        # 再仅保留 7.5% 绝对上限，避免正常洗盘被扫损。
+        raw_stop25 = min(support_price * (1.0 - support_buffer25), atr_stop_v25)
+        raw_stop25 = min(raw_stop25, entry_trigger * 0.999)
+        cap_stop25 = float(r25.get("max_stop_pct", 7.5))
+        cap_stop_price25 = entry_trigger * (1.0 - cap_stop25 / 100.0)
+        stop_price = max(raw_stop25, cap_stop_price25)
+        stop_price = min(stop_price, entry_trigger * 0.999)
+        stop_pct = (entry_trigger - stop_price) / entry_trigger * 100.0 if entry_trigger > 0 else cap_stop25
+        atr_stop = atr_stop_v25
+        risk_per_share25 = entry_trigger - stop_price
+        target_r25 = float(r25.get("target_r_multiple", 2.2))
+        if risk_per_share25 > 0:
+            target_price = entry_trigger + target_r25 * risk_per_share25
+        else:
+            target_price = entry_trigger * (1.0 + float(r25.get("target_floor_pct", 8.0)) / 100.0)
+        target_gain = (target_price / entry_trigger - 1.0) * 100.0 if entry_trigger > 0 else 0.0
+        target_basis = (f"V2.5 第一目标 = {target_r25:g}×实际止损幅度（结构支撑/1.8×ATR，止损上限 {cap_stop25:g}%）；"
+                        f"首档减仓后余仓交由 ATR 自适应移动止盈")
+        rr = (target_price - entry_trigger) / risk_per_share25 if risk_per_share25 > 0 else 0.0
+        win_rate = float(r25.get("win_rate", rcfg.get("default_win_rate", 0.40)))
+        expected_value = win_rate * target_gain - (1.0 - win_rate) * stop_pct - cost_pct
+
     return {
         "last_date": str(pd.Timestamp(row["date"]).date()) if "date" in df.columns and pd.notna(row.get("date")) else "",
         "close": round(close, 3), "prev_close": round(_num(prev["close"]), 3), "volume": int(_num(row["volume"], 0.0)),
@@ -368,7 +633,7 @@ def analyze_stock(bars: pd.DataFrame, cfg: dict[str, Any]) -> dict[str, Any] | N
         "volume_ratio_20": round(vr20, 2), "volume_ratio_5": round(_num(row.get("volume_ratio_5"), 0.0), 2),
         "close_position": round(close_pos, 2), "upper_shadow_ratio": round(upper_ratio, 2), "lower_shadow_ratio": round(lower_ratio, 2),
         "distribution_days": dist_days, "divergence": bool(divergence),
-        "stage": stage, "stage_label": stage_labels[stage], "stage_weight": stage_weight,
+        "stage": stage, "stage_raw": stage_raw, "stage_label": stage_labels[stage], "stage_weight": stage_weight,
         "trend_ok": bool(trend_ok), "trend_reasons": trend_reasons, "exhaust_reasons": exhaust_reasons,
         "breakout": breakout_today, "pullback": pullback_info, "second_breakout": bool(second_breakout),
         "breakout_blocked_reason": breakout_blocked_reason,
@@ -381,5 +646,5 @@ def analyze_stock(bars: pd.DataFrame, cfg: dict[str, Any]) -> dict[str, Any] | N
         "resistances": resistances, "boll_upper": round(boll_val, 3) if not math.isnan(boll_val) else None,
         "high_20": round(float(row["high_20"]), 2), "prev_high_20": round(float(df["high_20"].iloc[idx - 1]), 2) if idx >= 1 else round(float(row["high_20"]), 2),
         "low_20": round(float(row["low_20"]), 2), "high_5": round(float(row["high_5"]), 2), "high_60": round(float(row["high_60"]), 2),
-        "days_above_ma20": int(_num(row.get("days_above_ma20"), 0)), "bars_count": int(len(df)),
+        "days_above_ma20": int(_num(row.get("days_above_ma20"), 0)), "bars_count": int(idx + 1),
     }

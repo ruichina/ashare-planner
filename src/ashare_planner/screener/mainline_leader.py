@@ -105,6 +105,12 @@ class MainlineLeaderStrategy(Strategy):
         vcfg = cfg.get("volume_price", {}) or {}
         rkcfg = cfg.get("risk", {}) or {}
         hcfg = cfg.get("hard_filters", {}) or {}
+        v23_cfg = cfg.get("v23", {}) or {}
+        v23_on = bool(v23_cfg.get("enabled"))
+        v24_cfg = cfg.get("v24", {}) or {}
+        v24_on = bool(v24_cfg.get("enabled"))
+        v25_cfg = cfg.get("v25", {}) or {}
+        v25_on = bool(v25_cfg.get("enabled"))
         code = str(r.get("code", "")).zfill(6)
         name = str(r.get("name") or "").strip()
         reasons: list[str] = []
@@ -147,6 +153,14 @@ class MainlineLeaderStrategy(Strategy):
         stage_weight = float(r.get("stage_weight") or 0.0)
         if stage_weight <= 0.0:
             return None
+        if v25_on:
+            # V2.5 纯化版：只保留突破回踩，砍掉胜率低的 early 与其他形态
+            if stage != "pullback":
+                return None
+        elif v24_on:
+            allowed24 = set(v24_cfg.get("allowed_stages") or ["pullback", "early"])
+            if stage not in allowed24:
+                return None
         # ---------- 市场环境 ----------
         market = ctx.market or {}
         if mcfg.get("enabled", True):
@@ -169,6 +183,24 @@ class MainlineLeaderStrategy(Strategy):
                 return None
         sector_score_100 = float(status.get("score") or 0.0)
         sector_reasons = list(status.get("reasons") or [])
+        if v24_on:
+            v24_sec = v24_cfg.get("sector") or {}
+            raw_s24 = status.get("raw") or {}
+            def _clip24(x: float) -> float:
+                return max(0.0, min(1.0, float(x)))
+            zdf24 = float(raw_s24.get("zdf") or 0.0)
+            d5_24 = float(raw_s24.get("zdf_d5") or 0.0)
+            rs20_24 = float(raw_s24.get("rs_20d") or 0.0)
+            upr24 = float(raw_s24.get("up_ratio") or 0.0)
+            rank24 = int(raw_s24.get("strength_rank") or 999)
+            sec_raw24 = 100.0 * (0.20 * _clip24((zdf24 + 1.0) / 3.0) + 0.25 * _clip24((d5_24 + 3.0) / 6.0)
+                                 + 0.30 * _clip24((rs20_24 + 5.0) / 12.0) + 0.25 * _clip24(upr24))
+            if rank24 <= int(v24_sec.get("bonus_top_n", 3)):
+                sec_raw24 += float(v24_sec.get("bonus_top_pts", 5.0))
+            elif rank24 <= int(v24_sec.get("bonus_second_n", 5)):
+                sec_raw24 += float(v24_sec.get("bonus_second_pts", 2.5))
+            sector_score_100 = max(0.0, min(100.0, sec_raw24))
+            sector_reasons.append(f"V2.4 强主线板块得分 {sector_score_100:.1f}（排名 {rank24}，当日 {zdf24:+.2f}%，5日 {d5_24:+.2f}%，20日相对沪深300 {rs20_24:+.2f}%，上涨占比 {upr24:.0%}）")
         # V2.2 高潮板块次日冷却：板块内上涨占比 >0.85 且连续 2 日涨幅榜前 3 → overheated，禁止对该板块生成 breakout 追高
         sector_overheated = bool(status.get("overheated"))
         if sector_overheated:
@@ -201,16 +233,81 @@ class MainlineLeaderStrategy(Strategy):
                 return None
             if status.get("quality") == "ok" and excess_sector < float(rs_cfg.get("vs_sector_min_excess_pct", 0.0)):
                 return None
-        # ---------- 相对强度（V2.2）：倒 U 型惩罚 ----------
-        # 行业内 20 日涨幅分位 0.65~0.85（强于大盘但未到情绪一致高潮的中军/补涨龙）得满分 100；
-        # 分位 > 0.90（情绪高标）按梯度扣分；ret20 > 35% 触发过热惩罚；不再对 excess_market 无限线性加分。
-        rs_score_100, rs_note = self._rs_inverted_u(excess_market, excess_sector, leader_percentile, ret20_ratio, rs_cfg)
-        if leader_percentile is not None:
-            reasons.append(f"龙头相对强度（倒U型）：相对沪深300加权超额 {excess_market:+.2f}%，相对行业超额 {excess_sector:+.2f}%，行业内强度分位 {float(leader_percentile):.0%}；{rs_note}")
+            if v23_on:
+                pmin = (v23_cfg.get("rs") or {}).get("min_percentile")
+                if pmin is not None and leader_percentile is not None and float(leader_percentile) < float(pmin):
+                    return None
+            if v24_on:
+                rs24g = v24_cfg.get("rs") or {}
+                pmin24 = float(rs24g.get("percentile_min", 0.60))
+                if leader_percentile is None or float(leader_percentile) < pmin24:
+                    return None
+                excess_20_24 = ret20 - float(mkt_ret.get("ret20", 0.0))
+                if excess_20_24 >= float(rs24g.get("excess_20_max_pct", 35.0)):
+                    return None
+                if excess_market >= float(rs24g.get("excess_market_max_pct", 35.0)):
+                    return None
+        # ---------- 相对强度：V2.3 可选线性口径；否则沿用 V2.2 倒 U 型口径 ----------
+        rs23 = v23_cfg.get("rs") or {}
+        rs24 = v24_cfg.get("rs") or {}
+        if v24_on:
+            p_gate24 = float(rs24.get("percentile_min", 0.60))
+            p_mid24 = float(rs24.get("percentile_mid", 0.90))
+            p_val24 = float(leader_percentile)
+            if p_val24 >= p_mid24:
+                ps24 = 92.0 + 8.0 * self._lin(p_val24, p_mid24, 1.0)
+            else:
+                ps24 = 60.0 + 32.0 * self._lin(p_val24, p_gate24, p_mid24)
+            ms24 = 100.0 * self._lin(max(0.0, excess_market), 0.0, float(rs24.get("market_sat_pct", 20.0)))
+            ss24 = 100.0 * self._lin(max(0.0, excess_sector), 0.0, float(rs24.get("sector_sat_pct", 12.0)))
+            w24 = rs24.get("weights") or {"percentile": 55.0, "excess_market": 30.0, "excess_sector": 15.0}
+            wsum24 = sum(float(w24.get(k, 0.0)) for k in ("percentile", "excess_market", "excess_sector")) or 1.0
+            rs_score_100 = max(0.0, min(100.0, (float(w24.get("percentile", 55.0)) * ps24
+                                                 + float(w24.get("excess_market", 30.0)) * ms24
+                                                 + float(w24.get("excess_sector", 15.0)) * ss24) / wsum24))
+            reasons.append(f"龙头相对强度（V2.4 真龙头正向）：行业内强度分位 {p_val24:.0%}（仅取≥{p_gate24:.0%}，前10%分位得分 {ps24:.1f}），相对沪深300加权超额 {excess_market:+.2f}%（得分 {ms24:.1f}），相对行业超额 {excess_sector:+.2f}%（得分 {ss24:.1f}）；RS 得分 {rs_score_100:.1f}")
+        elif v23_on and str(rs23.get("mode", "linear")) == "hump":
+            # V2.3 大样本切片：raw excess_market 0~25 表现最稳、>25 转弱、>=40 显著负；percentile 无单调 IC。
+            # 对原始超额做“0~3 上升 → 3~20 高原 → 20~45 线性回落 → >=45 归零”的非对称倒 U；行业超额仅小权重。
+            peak_lo = float(rs23.get("market_peak_lo", 3.0)); peak_hi = float(rs23.get("market_peak_hi", 20.0))
+            zero_at = float(rs23.get("market_zero_at", 45.0)); base = float(rs23.get("below_peak_base", 55.0))
+            e = max(0.0, excess_market)
+            if e <= peak_lo:
+                ms = base + (100.0 - base) * (e / max(1e-9, peak_lo))
+            elif e <= peak_hi:
+                ms = 100.0
+            elif e < zero_at:
+                ms = 100.0 * (zero_at - e) / max(1e-9, zero_at - peak_hi)
+            else:
+                ms = 0.0
+            wm = float(rs23.get("market_weight", 85.0)); ws = float(rs23.get("sector_weight", 15.0)); wp = float(rs23.get("percentile_weight", 0.0))
+            ss_sat = float(rs23.get("sector_sat_pct", 10.0)); per_lo = float(rs23.get("percentile_lo", 0.5))
+            ss_val = 100.0 * self._lin(max(0.0, excess_sector), 0.0, ss_sat)
+            ps_val = 100.0 * self._lin(leader_percentile, per_lo, 1.0) if leader_percentile is not None else 0.0
+            rs_score_100 = max(0.0, min(100.0, (wm * ms + ws * ss_val + wp * ps_val) / max(1e-9, wm + ws + wp)))
+            reasons.append(f"龙头相对强度（V2.3 超额高原型）：相对沪深300加权超额 {excess_market:+.2f}%，相对行业超额 {excess_sector:+.2f}%，行业内强度分位 {float(leader_percentile):.0%}；超额分 {ms:.1f}，RS 得分 {rs_score_100:.1f}" if leader_percentile is not None else f"相对强度（V2.3 超额高原型）：相对沪深300加权超额 {excess_market:+.2f}%，相对行业超额 {excess_sector:+.2f}%（行业内排名缺失）；RS 得分 {rs_score_100:.1f}")
+        elif v23_on and str(rs23.get("mode", "linear")) == "linear":
+            wm = float(rs23.get("market_weight", 45.0)); ws = float(rs23.get("sector_weight", 35.0)); wp = float(rs23.get("percentile_weight", 20.0))
+            ms = float(rs23.get("market_sat_pct", 15.0)); ss = float(rs23.get("sector_sat_pct", 15.0))
+            plo = float(rs23.get("percentile_lo", 0.5))
+            rs_score_100 = (wm * self._lin(max(0.0, excess_market), 0.0, ms) + ws * self._lin(max(0.0, excess_sector), 0.0, ss)
+                            + wp * (self._lin(leader_percentile, plo, 1.0) if leader_percentile is not None else 0.0))
+            rs_score_100 = max(0.0, min(100.0, rs_score_100))
+            if leader_percentile is not None:
+                reasons.append(f"龙头相对强度（V2.3 线性）：相对沪深300加权超额 {excess_market:+.2f}%，相对行业超额 {excess_sector:+.2f}%，行业内强度分位 {float(leader_percentile):.0%}；V2.3 线性 RS 得分 {rs_score_100:.1f}")
+            else:
+                reasons.append(f"相对强度（V2.3 线性）：相对沪深300加权超额 {excess_market:+.2f}%，相对行业超额 {excess_sector:+.2f}%（行业内排名缺失）；得分 {rs_score_100:.1f}")
         else:
-            reasons.append(f"相对强度（倒U型）：相对沪深300加权超额 {excess_market:+.2f}%，相对行业超额 {excess_sector:+.2f}%（行业内排名缺失）；{rs_note}")
+            rs_score_100, rs_note = self._rs_inverted_u(excess_market, excess_sector, leader_percentile, ret20_ratio, rs_cfg)
+            if leader_percentile is not None:
+                reasons.append(f"龙头相对强度（倒U型）：相对沪深300加权超额 {excess_market:+.2f}%，相对行业超额 {excess_sector:+.2f}%，行业内强度分位 {float(leader_percentile):.0%}；{rs_note}")
+            else:
+                reasons.append(f"相对强度（倒U型）：相对沪深300加权超额 {excess_market:+.2f}%，相对行业超额 {excess_sector:+.2f}%（行业内排名缺失）；{rs_note}")
         # ---------- 形态/阶段评分（V2.2 优先级反转：pullback 100 > early 85 > breakout 60） ----------
         stage_scores = {"pullback": 100.0, "early": 85.0, "breakout": 60.0, "acceleration": 48.0}
+        if v23_on and isinstance(v23_cfg.get("pattern_scores"), dict):
+            for _k, _v in v23_cfg["pattern_scores"].items():
+                stage_scores[_k] = float(_v)
         pattern_score_100 = stage_scores.get(stage, 0.0)
         if stage == "early":
             pattern_score_100 += 10.0 * self._lin(float(r.get("ma20_slope") or 0.0), 0.05, 0.4) + 8.0 * self._lin(float(r.get("days_above_ma20") or 0), 3, 12)
@@ -259,9 +356,22 @@ class MainlineLeaderStrategy(Strategy):
         if ev < float(rkcfg.get("min_expected_value_pct", 0.0)):
             return None
         risk_score_100 = 0.0
-        risk_score_100 += 40.0 * self._lin(rr, float(rkcfg.get("min_risk_reward", 2.0)), 5.0)
-        risk_score_100 += 30.0 * self._lin(1.0 - stop_pct / float(rkcfg.get("max_stop_loss_pct", 9.0)), 0.0, 1.0)
-        risk_score_100 += 30.0 * self._lin(ev, 0.0, 6.0)
+        if v25_on:
+            r25s = v25_cfg.get("risk") or {}
+            risk_score_100 += 40.0
+            risk_score_100 += 25.0 * self._lin(rr, float(r25s.get("score_rr_lo", 1.5)), float(r25s.get("score_rr_hi", 3.0)))
+            risk_score_100 += 20.0 * self._lin(1.0 - stop_pct / max(1e-9, float(r25s.get("max_stop_pct", 7.5))), 0.0, 1.0)
+            risk_score_100 += 15.0 * self._lin(ev, 0.0, 5.0)
+        elif v24_on:
+            r24s = v24_cfg.get("risk") or {}
+            risk_score_100 += 40.0
+            risk_score_100 += 25.0 * self._lin(rr, float(r24s.get("score_rr_lo", 1.5)), float(r24s.get("score_rr_hi", 3.0)))
+            risk_score_100 += 20.0 * self._lin(1.0 - stop_pct / max(1e-9, float(r24s.get("max_stop_pct", 5.5))), 0.0, 1.0)
+            risk_score_100 += 15.0 * self._lin(ev, 0.0, 5.0)
+        else:
+            risk_score_100 += 40.0 * self._lin(rr, float(rkcfg.get("min_risk_reward", 2.0)), 5.0)
+            risk_score_100 += 30.0 * self._lin(1.0 - stop_pct / float(rkcfg.get("max_stop_loss_pct", 9.0)), 0.0, 1.0)
+            risk_score_100 += 30.0 * self._lin(ev, 0.0, 6.0)
         risk_score_100 = max(0.0, min(100.0, risk_score_100))
         reasons.append(f"风险收益：ATR {float(atr_pct):.2f}%，结构+ATR止损 {stop_pct:.2f}%，第一目标 +{float(r.get('target_gain_pct') or 0):.1f}%，盈亏比 {rr:.2f}:1，按保守胜率 {float(r.get('win_rate_assumed') or 0.4):.0%} 期望收益 {ev:+.2f}%")
         # ---------- 综合评分（六维归一化到 100） ----------

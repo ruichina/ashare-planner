@@ -29,7 +29,12 @@ def cfg() -> dict:
 
 @pytest.fixture()
 def v2cfg(cfg) -> dict:
-    return copy.deepcopy(cfg["screener"]["strategies"]["mainline_leader_v2"])
+    # 本文件保留 V2.2 通用阶段/评分测试语义；正式默认 V2.5 的行为由 test_v25_pro.py 覆盖。
+    c = copy.deepcopy(cfg["screener"]["strategies"]["mainline_leader_v2"])
+    c["risk"].update({"atr_stop_k": 2.2, "max_stop_loss_pct": 9.0})
+    c["v24"]["enabled"] = False
+    c["v25"]["enabled"] = False
+    return c
 
 
 def make_series(closes: list[float], volumes: list[float] | None = None, spread: float = 0.01) -> pd.DataFrame:
@@ -299,7 +304,9 @@ def _plan_candidate(stage="breakout", **metrics_over):
 
 
 def test_planner_v2_breakout_dynamic_risk(cfg):
-    planner = TradePlanner(cfg)
+    legacy_cfg = copy.deepcopy(cfg)
+    legacy_cfg["screener"]["strategies"]["mainline_leader_v2"]["v25"]["enabled"] = False
+    planner = TradePlanner(legacy_cfg)
     p = planner.build_plan(_plan_candidate("breakout"), RISK_ON)
     assert p["strategy"] == "mainline_leader_v2" and p["stage"] == "breakout"
     # 三状态买点：突破/回踩/二次突破，比例 3:4:3

@@ -13,7 +13,7 @@ import pandas as pd
 
 from ashare_planner.screener.mainline_leader import MainlineLeaderStrategy
 from ashare_planner.screener.market_context import MarketContext
-from ashare_planner.screener.v2_analysis import analyze_stock
+from ashare_planner.screener.v2_analysis import analyze_frame, compute_v2_frame
 from ashare_planner.trade_planner.planner import TradePlanner
 
 
@@ -90,6 +90,7 @@ class V2BacktestEngine:
         self._amt_total_daily: dict[str, float] | None = None
         self._all_dates: list[str] = []
         self._top3_cache: dict[str, set[str]] = {}
+        self._v2_frames: dict[str, pd.DataFrame] = {}
 
         def _prep(df: pd.DataFrame | None) -> pd.DataFrame | None:
             if df is None or df.empty:
@@ -377,7 +378,15 @@ class V2BacktestEngine:
         return bmctx, regime_out
 
     # ---------- 每日信号 ----------
-    def generate(self, date: str) -> list[dict[str, Any]]:
+    def _v2_frame(self, code: str) -> pd.DataFrame:
+        fr = self._v2_frames.get(code)
+        if fr is None:
+            atr_period = int((self._acfg.get("risk") or {}).get("atr_period", 14))
+            fr = compute_v2_frame(self.ctx.frame(code), atr_period)
+            self._v2_frames[code] = fr
+        return fr
+
+    def generate(self, date: str, *, details: bool = False) -> list[dict[str, Any]]:
         bmctx, regime = self._day(date)
         if not bmctx.market.get("allow_long", False):
             return []
@@ -399,10 +408,8 @@ class V2BacktestEngine:
             ind = self.ctx.industry_map.get(code) or "未知"
             peers = ind_peers.get(ind) or []
             perc = round(sum(1 for x in peers if x <= r20) / len(peers), 4) if peers else None
-            f = self.ctx.frame(code)
             idx = self.ctx.row_index(code, date)
-            bars = f.iloc[: idx + 1].reset_index(drop=True)
-            metrics = analyze_stock(bars, self._acfg)
+            metrics = analyze_frame(self._v2_frame(code), idx, self._acfg)
             if metrics is None:
                 continue
             name = str(row.get("name", code))
@@ -421,9 +428,12 @@ class V2BacktestEngine:
             sub = (res.get("metrics") or {}).get("sub_scores") or {}
             # 返回全部通过六维评估的候选（含不可执行的观察档），供执行引擎只执行 actionable、
             # 供 factor_ic_analysis 用更大的候选样本检验六维子因子有效性。
-            out.append({"code": code, "name": name, "score": res["score"], "reason": (res.get("reasons") or [""])[0][:80],
-                        "stage": rec.get("stage"), "plan": plan, "factors": sub,
-                        "executable": bool(plan.get("actionable")), "entry_mode": plan.get("entry_mode")})
+            sig = {"code": code, "name": name, "score": res["score"], "reason": (res.get("reasons") or [""])[0][:80],
+                   "stage": rec.get("stage"), "plan": plan, "factors": sub,
+                   "executable": bool(plan.get("actionable")), "entry_mode": plan.get("entry_mode")}
+            if details:
+                sig["metrics"] = res.get("metrics") or {}
+            out.append(sig)
         out.sort(key=lambda x: -x["score"])
         return out
 

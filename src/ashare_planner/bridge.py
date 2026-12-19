@@ -98,12 +98,12 @@ def _load_json(text: Any, default: Any) -> Any:
         return default
 
 
-def _expire_stale_plans(service, latest_run_date: str | None) -> int:
+def _expire_stale_plans(service, latest_run_date: str | None, latest_batch_id: str | None = None) -> int:
     """V2.0 跨日计划隔离：把「非最新交易日生成、仍未触发买入」的旧计划标记为 expired。
 
     具体规则见 storage.db.expire_plans_before；holding 的已有持仓计划保留（在持仓区展示），closed 不动。
     """
-    return service.storage.expire_plans_before(latest_run_date)
+    return service.storage.expire_plans_before(latest_run_date, latest_batch_id)
 
 
 def _plan_row(row: dict[str, Any], today: str | None = None) -> dict[str, Any]:
@@ -127,6 +127,7 @@ def _plan_row(row: dict[str, Any], today: str | None = None) -> dict[str, Any]:
     return {
         "plan_id": row.get("plan_id"),
         "run_date": row.get("run_date"),
+        "batch_id": row.get("batch_id"),
         "code": plan.get("code") or row.get("code"),
         "name": plan.get("name") or row.get("name"),
         "created_at": plan.get("created_at") or row.get("created_at"),
@@ -136,6 +137,8 @@ def _plan_row(row: dict[str, Any], today: str | None = None) -> dict[str, Any]:
         "score": plan.get("score"),
         "rating": plan.get("rating"),
         "sector": plan.get("sector") or metrics.get("sw_industry") or "",
+        "change_pct": metrics.get("change_pct", plan.get("change_pct")),
+        "turnover_rate": metrics.get("turnover_rate", plan.get("turnover_rate")),
         "current_price": plan.get("current_price"),
         "trigger_type": plan.get("trigger_type"),
         "entry_mode": plan.get("entry_mode") or plan.get("trigger_type"),
@@ -179,7 +182,7 @@ def _plan_row(row: dict[str, Any], today: str | None = None) -> dict[str, Any]:
                 "stage", "stage_label", "sw_industry", "excess_market", "excess_sector", "leader_percentile",
                 "market_regime", "market_score", "market_summary", "atr_pct", "stop_pct", "risk_reward",
                 "expected_value_pct", "sector_strength_score", "volume_ratio", "turnover_rate", "amount",
-                "float_market_cap", "above_ma20_pct", "ma5", "ma10", "ma20", "ma60", "watch_only",
+                "float_market_cap", "above_ma20_pct", "ma5", "ma10", "ma20", "ma60", "watch_only", "change_pct", "sub_scores",
                 "close_position", "upper_shadow_ratio", "distribution_days", "adjust", "kline_date",
             ) if k in metrics
         },
@@ -203,6 +206,110 @@ def _candidate_row(row: dict[str, Any]) -> dict[str, Any]:
         "sector": row.get("sector"),
         "reasons": reasons,
         "metrics": metrics,
+    }
+
+
+def _watchlist_plan_row(row: dict[str, Any], *, run_date: str | None, batch_id: str | None,
+                        created_at: str | None, cfg: dict[str, Any],
+                        market_blocked: bool = False, market_blocked_reason: str = "") -> dict[str, Any]:
+    """把研究用观察候选（metrics.watch_only）映射为只读的 plan-like 结构，供仪表盘常驻卡片复盘。
+
+    观察名单永不生成交易计划：actionable=False、仓位/股数/金额=0，并强制 risk_locked=True。
+    """
+    c = _candidate_row(row)
+    m = c.get("metrics") or {}
+
+    def num(key: str) -> float | None:
+        try:
+            v = m.get(key)
+            return float(v) if v is not None and v != "" else None
+        except (TypeError, ValueError):
+            return None
+
+    try:
+        price = float(c.get("price")) if c.get("price") is not None else num("close")
+    except (TypeError, ValueError):
+        price = num("close")
+    trigger = num("entry_trigger") or price or num("close")
+    support = num("support_price") or num("support_ma") or trigger
+    stop = num("stop_price") or num("atr_stop")
+    target = num("target_price")
+    rr = num("risk_reward")
+    stop_pct = num("stop_pct")
+    gain = num("target_gain_pct")
+    if gain is None and target is not None and price and price > 0:
+        gain = round((target / price - 1.0) * 100.0, 2)
+    lo_candidates = [x for x in (support, trigger) if x is not None]
+    if len(lo_candidates) == 2:
+        low, high = min(lo_candidates), max(lo_candidates)
+    else:
+        low = high = lo_candidates[0] if lo_candidates else None
+    risk_ps = round(trigger - stop, 4) if trigger is not None and stop is not None and trigger > stop else None
+
+    pull = m.get("pullback") if isinstance(m.get("pullback"), dict) else {}
+    trigger_label = str(pull.get("trigger_label") or m.get("stage_label") or "观察触发条件")
+    tp = cfg.get("trade_planner") or {}
+    trailing = (tp.get("stop_loss") or {}).get("trailing_stop") or {}
+    rl = tp.get("risk_limits") or {}
+    try:
+        total_capital = float(tp.get("total_capital") or 0.0)
+    except (TypeError, ValueError):
+        total_capital = 0.0
+    try:
+        max_pos = float(rl.get("max_single_position_pct") or tp.get("max_position_pct") or 0.0)
+    except (TypeError, ValueError):
+        max_pos = 0.0
+    strat = ((cfg.get("screener") or {}).get("strategies") or {}).get("mainline_leader_v2") or {}
+    try:
+        target_r = float(((strat.get("v25") or {}).get("risk") or {}).get("target_r_multiple") or 2.2)
+    except (TypeError, ValueError):
+        target_r = 2.2
+
+    tail = "今日可执行计划 0 条，回退加载观察名单；仅作技术结构与关键价位复盘，不生成交易计划、不分配仓位。"
+    if market_blocked and market_blocked_reason:
+        blocked = market_blocked_reason.rstrip("；;。 ") + "；" + tail
+    else:
+        blocked = "观察名单锁定：" + tail
+
+    targets = []
+    if target is not None:
+        targets.append({
+            "batch": 1, "gain_pct": gain, "price": target, "reduce_ratio": 0.0,
+            "risk_reward_ratio": rr, "basis": m.get("target_basis") or f"V2.5 {target_r:g}R 技术目标参考",
+            "source": "watchlist_research",
+        })
+    batches = [{
+        "batch": 1, "label": trigger_label, "requires": "watch", "ratio": 0.0,
+        "price": trigger, "price_range_low": low, "price_range_high": high,
+        "trigger_note": "观察名单仅用于复盘，不生成建仓/加仓指令",
+        "position_pct_of_capital": 0.0, "amount_yuan": 0.0, "shares": 0, "lots": 0,
+    }]
+    return {
+        "plan_id": f"watch:{run_date or ''}:{c.get('code')}",
+        "run_date": run_date, "batch_id": batch_id,
+        "code": c.get("code"), "name": c.get("name"), "created_at": created_at,
+        "status": "observing", "actionable": False, "stale": False,
+        "watch_only": True, "research_only": True, "risk_locked": True, "blocked_reason": blocked,
+        "score": c.get("score"), "rating": c.get("rating"),
+        "sector": c.get("sector") or m.get("sw_industry") or "",
+        "change_pct": c.get("change_pct"), "turnover_rate": m.get("turnover_rate"),
+        "current_price": price, "trigger_type": "watchlist", "entry_mode": "watchlist", "entry_mode_label": "观察名单",
+        "real_target_price": target, "real_target_basis": f"V2.5 {target_r:g}R 观察目标", "real_first_rr": rr,
+        "entry_trigger_price": trigger, "entry_range_low": low, "entry_range_high": high,
+        "entry_batches": batches, "stop_loss_price": stop, "stop_loss_pct": stop_pct,
+        "take_profit_targets": targets, "trailing_stop": trailing,
+        "risk_reward_ratio": rr, "weighted_risk_reward_ratio": rr, "risk_per_share": risk_ps,
+        "total_capital": total_capital, "max_position_pct": max_pos, "risk_based_position_pct": 0.0,
+        "allocated_position_pct": 0.0, "max_loss_amount": 0.0, "max_loss_pct_of_capital": 0.0,
+        "total_shares": 0, "total_amount_yuan": 0.0, "avg_entry_price": None,
+        "max_holdings": rl.get("max_holdings"), "max_new_positions_per_day": rl.get("max_new_positions_per_day"),
+        "min_cash_reserve_pct": rl.get("min_cash_reserve_pct"),
+        "max_sector_concentration_pct": rl.get("max_sector_concentration_pct"),
+        "notes": [
+            "观察名单回退：仅用于技术结构、量价与关键价位复盘，不生成交易计划、不占用资金或持仓名额。",
+            "该标的未通过可执行门槛或当前大盘禁止新开仓；以上价位均为研究参考，不构成买卖建议。",
+        ],
+        "reasons": c.get("reasons") or [], "metrics": dict(m),
     }
 
 
@@ -274,7 +381,9 @@ def _market_status(service, latest: dict[str, Any] | None, cfg: dict[str, Any]) 
         "score": v2.get("score") if v2.get("score") is not None else stats.get("market", {}).get("score"),
         "block_reasons": v2.get("block_reasons") or stats.get("market", {}).get("block_reasons") or [],
         "evidence": ev,
-        "as_of": ev.get("as_of") or (latest or {}).get("run_date"),
+        # 顶部日期与下方最新运行批次保持一致；行情证据日期单独保留，便于悬浮核对。
+        "as_of": (latest or {}).get("run_date") or ev.get("as_of"),
+        "data_as_of": ev.get("as_of"),
         "strategy": stats.get("strategy") or (latest or {}).get("strategy"),
         "latest_run_date": (latest or {}).get("run_date"),
     }
@@ -718,27 +827,34 @@ def action_dashboard(payload: dict[str, Any]) -> dict[str, Any]:
     service = _service()
     try:
         conn = _db_conn(service)
-        runs = [dict(r) for r in conn.execute("SELECT run_date, created_at, strategy, stats_json, regime_json, candidate_count, actionable_count FROM screen_runs ORDER BY run_date DESC").fetchall()]
+        runs = [dict(r) for r in conn.execute("SELECT run_date, created_at, strategy, stats_json, regime_json, candidate_count, actionable_count, batch_id FROM screen_runs ORDER BY run_date DESC, created_at DESC").fetchall()]
         for r in runs:
             r["stats"] = _load_json(r.pop("stats_json"), {})
             r["regime"] = _load_json(r.pop("regime_json"), {})
-        latest = runs[0] if runs else None
+        # 以“最新生成批次”而非仅按交易日选择：同日重复选股时旧批次及其计划必须被隔离。
+        latest = max(runs, key=lambda r: (str(r.get("created_at") or ""), str(r.get("run_date") or ""), str(r.get("batch_id") or ""))) if runs else None
         latest_run_date = (latest or {}).get("run_date")
+        latest_batch_id = (latest or {}).get("batch_id")
         status = service.show_status()
         # V2.0 跨日计划隔离：先按「过期未触发 → expired」把旧计划落库（holding 保留，历史持仓在持仓区展示）
         try:
-            _expire_stale_plans(service, latest_run_date)
+            _expire_stale_plans(service, latest_run_date, latest_batch_id)
         except Exception:  # noqa: BLE001
             pass
         # 仪表盘只展示「最新交易日」生成的选股计划；历史未触发的旧计划已标记 expired，不再混入今日选股
-        if latest_run_date:
-            _all_plan_rows = [dict(r) for r in conn.execute("SELECT plan_id, run_date, status, actionable, allocated_pct, created_at, plan_json FROM trade_plans WHERE run_date=? ORDER BY allocated_pct DESC, code", (latest_run_date,)).fetchall()]
+        if latest_run_date and latest_batch_id:
+            _all_plan_rows = [dict(r) for r in conn.execute("SELECT plan_id, run_date, batch_id, status, actionable, allocated_pct, created_at, plan_json FROM trade_plans WHERE run_date=? AND batch_id=? ORDER BY allocated_pct DESC, code", (latest_run_date, latest_batch_id)).fetchall()]
+        elif latest_run_date:
+            _all_plan_rows = [dict(r) for r in conn.execute("SELECT plan_id, run_date, batch_id, status, actionable, allocated_pct, created_at, plan_json FROM trade_plans WHERE run_date=? ORDER BY allocated_pct DESC, code", (latest_run_date,)).fetchall()]
         else:
             _all_plan_rows = []
         plans = [_plan_row(r, today=latest_run_date) for r in _all_plan_rows]
         plans.sort(key=lambda p: (0 if p.get("actionable") else 1, -(p.get("allocated_position_pct") or 0.0), -(p.get("score") or 0.0), p.get("code") or ""))
         # 今日无计划但历史仍有持仓中（holding）计划：单独给出持仓计划供持仓区展示（不进入今日选股列表）
-        held_rows = [dict(r) for r in conn.execute("SELECT plan_id, run_date, status, actionable, allocated_pct, created_at, plan_json FROM trade_plans WHERE status='holding' AND (? IS NULL OR run_date<>?) ORDER BY run_date DESC, code", (latest_run_date, latest_run_date)).fetchall()]
+        if latest_batch_id:
+            held_rows = [dict(r) for r in conn.execute("SELECT plan_id, run_date, batch_id, status, actionable, allocated_pct, created_at, plan_json FROM trade_plans WHERE status='holding' AND (run_date<>? OR batch_id IS NULL OR batch_id<>?) ORDER BY run_date DESC, code", (latest_run_date, latest_batch_id)).fetchall()]
+        else:
+            held_rows = [dict(r) for r in conn.execute("SELECT plan_id, run_date, batch_id, status, actionable, allocated_pct, created_at, plan_json FROM trade_plans WHERE status='holding' AND (? IS NULL OR run_date<>?) ORDER BY run_date DESC, code", (latest_run_date, latest_run_date)).fetchall()]
         held_plans = [_plan_row(r, today=latest_run_date) for r in held_rows]
         expired_count = int(conn.execute("SELECT count(*) FROM trade_plans WHERE status='expired'").fetchone()[0])
         positions = []
@@ -795,14 +911,41 @@ def action_dashboard(payload: dict[str, Any]) -> dict[str, Any]:
         # V2.0 实时风控联动：当日市场禁止新开仓 / 建议总仓位 ≤ 0 时，所有「今日新计划」在展示层强制风控锁定
         market_status = _market_status(service, latest, cfg)
         risk_locked = (not bool(market_status.get("allow_new_positions", False))) or float(market_status.get("max_total_position_pct") or 0.0) <= 0.0
+        blocked_reason = ""
         if risk_locked:
+            blocked_parts = [str(x) for x in (market_status.get("block_reasons") or []) if x]
+            if not bool(market_status.get("allow_new_positions", False)):
+                blocked_parts.insert(0, "当前大盘禁止新开仓")
+            if float(market_status.get("max_total_position_pct") or 0.0) <= 0.0:
+                blocked_parts.append("当前建议总仓位为0%")
+            blocked_reason = "实时风控锁定：" + "；".join(dict.fromkeys(blocked_parts))
             for p in plans:
                 if p.get("status") in ("watching", "active") or (p.get("status") not in ("holding", "closed")):
                     p["actionable"] = False
                     p["allocated_position_pct"] = 0.0
                     p["risk_locked"] = True
+                    p["blocked_reason"] = blocked_reason
         for p in plans + held_plans:
             p["risk_locked"] = bool(p.get("risk_locked") or (risk_locked and p.get("status") not in ("holding", "closed")))
+        # 空仓期复盘回退：把最新批次的研究用观察候选映射为只读计划卡（永不生成交易计划）
+        watchlist_plans: list[dict[str, Any]] = []
+        if latest_run_date:
+            try:
+                candidate_rows = service.storage.get_candidates(latest_run_date)
+            except Exception:  # noqa: BLE001
+                candidate_rows = []
+            for row in candidate_rows:
+                if not (row.get("metrics") or {}).get("watch_only"):
+                    continue
+                w = _watchlist_plan_row(
+                    row, run_date=latest_run_date, batch_id=latest_batch_id,
+                    created_at=(latest or {}).get("created_at"), cfg=cfg,
+                    market_blocked=risk_locked, market_blocked_reason=blocked_reason,
+                )
+                w["reason_tags"] = _reason_tags(w.get("reasons") or [], w.get("metrics") or {})
+                watchlist_plans.append(w)
+        executable_plan_count = sum(1 for p in plans if p.get("actionable") and not p.get("risk_locked"))
+        watchlist_fallback = bool(executable_plan_count == 0 and watchlist_plans)
         if (payload or {}).get("compact"):
             # 给 Agent 工具用的精简版：去掉大体积曲线与明细，只保留摘要。
             compact_backtest = None
@@ -813,22 +956,34 @@ def action_dashboard(payload: dict[str, Any]) -> dict[str, Any]:
                     "strategies": {k: {"label": v.get("label"), "signal_count": v.get("signal_count"), "metrics": v.get("metrics")} for k, v in (backtest.get("strategies") or {}).items()},
                     "folds": [{"fold": f.get("fold"), "start": f.get("start"), "end": f.get("end"), "returns_pct": {k: (v.get("metrics") or {}).get("total_return_pct") for k, v in (f.get("strategies") or {}).items()}} for f in backtest.get("folds") or []],
                 }
-            compact_plans = [{k: p.get(k) for k in ("plan_id", "code", "name", "run_date", "status", "actionable", "score", "allocated_position_pct", "current_price", "entry_trigger_price", "stop_loss_price", "risk_reward_ratio", "market_regime")} | {"take_profit_prices": [t.get("price") for t in p.get("take_profit_targets") or []]} for p in plans]
+            def _compact_plan(p: dict[str, Any]) -> dict[str, Any]:
+                return {k: p.get(k) for k in (
+                    "plan_id", "code", "name", "run_date", "batch_id", "status", "actionable", "score",
+                    "allocated_position_pct", "current_price", "entry_trigger_price", "stop_loss_price",
+                    "risk_reward_ratio", "market_regime", "risk_locked", "blocked_reason", "change_pct",
+                    "watch_only", "entry_mode", "entry_mode_label", "entry_range_low", "entry_range_high",
+                )} | {"take_profit_prices": [t.get("price") for t in p.get("take_profit_targets") or []]}
+            compact_plans = [_compact_plan(p) for p in plans]
+            compact_watchlist = [_compact_plan(p) for p in watchlist_plans]
             compact_positions = [{k: p.get(k) for k in ("plan_id", "code", "name", "status", "avg_cost", "remaining_shares", "stop_loss_price", "entry_trigger_price", "updated_at")} for p in positions]
             compact_latest = None
             if latest:
                 stats = latest.get("stats") or {}
-                compact_latest = {k: latest.get(k) for k in ("run_date", "created_at", "strategy", "candidate_count", "actionable_count", "regime")}
+                compact_latest = {k: latest.get(k) for k in ("run_date", "created_at", "strategy", "candidate_count", "actionable_count", "regime", "batch_id")}
                 compact_latest["stats"] = {k: stats.get(k) for k in ("strategy", "started_at", "finished_at", "snapshot_total", "snapshot_source", "snapshot_stale", "market", "mainline_industries", "watchlist_industries", "after_universe", "in_mainline_industries", "after_hard_filters", "after_kline", "v2_qualified", "candidates", "watchlist_count", "actionable_pool", "actionable_count") if k in stats}
                 compact_latest["stats"]["industry_top"] = (stats.get("industry_top") or [])[:10]
                 compact_latest["stats"]["regime"] = None
             return {
                 "generated_at": datetime.now().isoformat(timespec="seconds"),
                 "latest_run": compact_latest,
-                "runs": [{k: r.get(k) for k in ("run_date", "created_at", "strategy", "candidate_count", "actionable_count")} for r in runs],
+                "runs": [{k: r.get(k) for k in ("run_date", "created_at", "strategy", "candidate_count", "actionable_count", "batch_id")} for r in runs],
                 "account": status["stats"],
                 "market_status": market_status,
                 "latest_run_date": latest_run_date,
+                "latest_batch_id": latest_batch_id,
+                "executable_plan_count": executable_plan_count,
+                "watchlist_fallback": watchlist_fallback,
+                "watchlist_plans": compact_watchlist,
                 "risk_locked": bool(risk_locked),
                 "expired_plans": expired_count,
                 "my_positions": [{k: p.get(k) for k in ("code", "name", "price", "quantity", "last_price", "pnl", "pnl_pct")} for p in my_positions],
@@ -854,6 +1009,10 @@ def action_dashboard(payload: dict[str, Any]) -> dict[str, Any]:
             "runs": runs,
             "latest_run": latest,
             "latest_run_date": latest_run_date,
+            "latest_batch_id": latest_batch_id,
+            "executable_plan_count": executable_plan_count,
+            "watchlist_fallback": watchlist_fallback,
+            "watchlist_plans": watchlist_plans,
             "risk_locked": bool(risk_locked),
             "expired_plans": expired_count,
             "held_plans": held_plans,
@@ -905,7 +1064,10 @@ def action_run_detail(payload: dict[str, Any]) -> dict[str, Any]:
             c["reason_tags"] = _reason_tags(c.get("reasons") or [], c.get("metrics") or {})
         watchlist = [c for c in cands if (c.get("metrics") or {}).get("watch_only")]
         executable = [c for c in cands if not (c.get("metrics") or {}).get("watch_only")]
-        plan_rows = [dict(r) for r in conn.execute("SELECT plan_id, run_date, status, actionable, allocated_pct, created_at, plan_json FROM trade_plans WHERE run_date=? ORDER BY allocated_pct DESC, code", (run["run_date"],)).fetchall()]
+        if run.get("batch_id"):
+            plan_rows = [dict(r) for r in conn.execute("SELECT plan_id, run_date, batch_id, status, actionable, allocated_pct, created_at, plan_json FROM trade_plans WHERE run_date=? AND batch_id=? ORDER BY allocated_pct DESC, code", (run["run_date"], run["batch_id"])).fetchall()]
+        else:
+            plan_rows = [dict(r) for r in conn.execute("SELECT plan_id, run_date, batch_id, status, actionable, allocated_pct, created_at, plan_json FROM trade_plans WHERE run_date=? ORDER BY allocated_pct DESC, code", (run["run_date"],)).fetchall()]
         plans = [_plan_row(r) for r in plan_rows]
         return {"found": True, "run": run, "run_date": run["run_date"], "candidates": executable, "watchlist": watchlist, "all_candidates": cands, "plans": plans}
     finally:

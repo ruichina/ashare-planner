@@ -278,7 +278,9 @@ class PortfolioBacktester:
                     targets = []
                     for t in plan.get("take_profit_targets") or []:
                         targets.append({"price": float(t["price"]), "ratio": float(t.get("reduce_ratio", 0.3)),
-                                        "gain_pct": float(t.get("gain_pct", 0.0)), "done": False})
+                                        "gain_pct": float(t.get("gain_pct", 0.0)), "done": False,
+                                        # V2.5 单档止盈：命中首档只减仓，余仓继续由 ATR 自适应移动止盈管理
+                                        "trail_remainder": bool(t.get("trail_remainder", False))})
                     # 后续批次（尚未成交的批次），按 requires 条件在持仓阶段触发
                     later = [{"batch": b.get("batch"), "price": float(b.get("price") or 0.0), "shares": int(b.get("shares") or 0),
                               "ratio": float(b.get("ratio") or 0.0), "requires": b.get("requires"), "filled": False}
@@ -344,7 +346,7 @@ class PortfolioBacktester:
                             continue
                         if bar["high"] >= tp["price"]:
                             is_last = ti == len(pos["targets"]) - 1
-                            if is_last:
+                            if is_last and not (tp.get("trail_remainder") and float(tp.get("ratio", 1.0)) < 0.999):
                                 sh = pos["shares"]
                             else:
                                 sh = max(100, int(pos["orig_shares"] * tp["ratio"] / 100) * 100)

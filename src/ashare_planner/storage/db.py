@@ -27,7 +27,7 @@ from typing import Any
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS screen_runs (
     run_date TEXT PRIMARY KEY, created_at TEXT, strategy TEXT, stats_json TEXT, regime_json TEXT,
-    candidate_count INTEGER, actionable_count INTEGER
+    candidate_count INTEGER, actionable_count INTEGER, batch_id TEXT
 );
 CREATE TABLE IF NOT EXISTS candidates (
     run_date TEXT, code TEXT, name TEXT, rank INTEGER, price REAL, change_pct REAL, score REAL,
@@ -35,7 +35,7 @@ CREATE TABLE IF NOT EXISTS candidates (
 );
 CREATE TABLE IF NOT EXISTS trade_plans (
     plan_id TEXT PRIMARY KEY, run_date TEXT, code TEXT, name TEXT, created_at TEXT, status TEXT,
-    actionable INTEGER, allocated_pct REAL, plan_json TEXT
+    actionable INTEGER, allocated_pct REAL, plan_json TEXT, batch_id TEXT
 );
 CREATE TABLE IF NOT EXISTS plan_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT, event_date TEXT, plan_id TEXT, code TEXT, name TEXT,
@@ -82,6 +82,12 @@ class Storage:
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute(f"PRAGMA busy_timeout={self.busy_timeout_ms}")
         self._conn.executescript(SCHEMA)
+        # V2.5-Pro：兼容已有数据库，为选股运行与计划增加“生成批次”标识，避免同日重跑/跨日残留混入最新批次。
+        for table, column in (("screen_runs", "batch_id"), ("trade_plans", "batch_id")):
+            cols = {r[1] for r in self._conn.execute(f"PRAGMA table_info({table})").fetchall()}
+            if column not in cols:
+                self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
+        self._conn.execute("CREATE INDEX IF NOT EXISTS idx_plans_batch ON trade_plans(batch_id, status)")
         self._conn.commit()
         self.initial_capital = initial_capital
         if initial_capital is not None:
@@ -129,8 +135,9 @@ class Storage:
         self.ensure_account(initial_capital)
 
     # ---------- 选股与计划 ----------
-    def save_screen_run(self, run_date: str, candidates: list[dict[str, Any]], stats: dict[str, Any]) -> None:
+    def save_screen_run(self, run_date: str, candidates: list[dict[str, Any]], stats: dict[str, Any], *, batch_id: str | None = None) -> str:
         now = _now()
+        batch = str(batch_id or stats.get("batch_id") or f"{run_date}@{self._now_key(now)}")
         with self._lock:
             self._conn.execute("DELETE FROM candidates WHERE run_date=?", (run_date,))
             for c in candidates:
@@ -141,43 +148,58 @@ class Storage:
                      metrics.get("sector_name", ""), json.dumps(c.get("reasons") or [], ensure_ascii=False), json.dumps(metrics, ensure_ascii=False)),
                 )
             self._conn.execute(
-                "INSERT OR REPLACE INTO screen_runs (run_date, created_at, strategy, stats_json, regime_json, candidate_count, actionable_count) VALUES (?,?,?,?,?,?,?)",
+                "INSERT OR REPLACE INTO screen_runs (run_date, created_at, strategy, stats_json, regime_json, candidate_count, actionable_count, batch_id) VALUES (?,?,?,?,?,?,?,?)",
                 (run_date, now, stats.get("strategy", ""), json.dumps(stats, ensure_ascii=False, default=str), json.dumps(stats.get("regime") or {}, ensure_ascii=False, default=str),
-                 len(candidates), int(stats.get("actionable_count") or 0)),
+                 len(candidates), int(stats.get("actionable_count") or 0), batch),
             )
             self._conn.commit()
+        return batch
 
-    def save_plans(self, run_date: str, plans: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    @staticmethod
+    def _now_key(now: str) -> str:
+        return "".join(ch for ch in now if ch.isdigit())[:20]
+
+    def save_plans(self, run_date: str, plans: list[dict[str, Any]], *, batch_id: str | None = None) -> list[dict[str, Any]]:
         """保存交易计划；同一代码已有 watching/holding 活跃计划时不重复建计划（返回保留原计划的说明）。"""
         now = _now()
         saved: list[dict[str, Any]] = []
         with self._lock:
+            explicit_batch = batch_id is not None
+            if not batch_id:
+                row = self._conn.execute("SELECT batch_id FROM screen_runs WHERE run_date=?", (run_date,)).fetchone()
+                batch_id = row["batch_id"] if row and row["batch_id"] else None
+            batch = str(batch_id or f"{run_date}@{self._now_key(now)}")
             for p in plans:
                 active = self._conn.execute(
-                    "SELECT plan_id FROM trade_plans WHERE code=? AND status IN ('watching','holding')", (p["code"],)
+                    "SELECT plan_id, status, batch_id FROM trade_plans WHERE code=? AND status IN ('watching','active','holding') ORDER BY CASE status WHEN 'holding' THEN 0 ELSE 1 END, created_at DESC",
+                    (p["code"],),
                 ).fetchone()
-                if active is not None:
+                # V2.5-Pro 批次隔离：同一代码的旧批次 watching 计划不能阻止最新批次重建计划；
+                # 只有真实持仓（holding）或同一批次重复保存才沿用原计划。
+                if active is not None and (active["status"] == "holding" or not explicit_batch or active["batch_id"] == batch):
                     saved.append({"code": p["code"], "name": p["name"], "plan_id": active["plan_id"], "status": "existing"})
                     continue
                 plan_id = f"{p['code']}@{p.get('trade_date') or run_date}"
                 # 所有新计划都进入 watching 追踪池；是否允许模拟建仓由 actionable 标记与 PaperTrader 状态（watching/observing）决定
                 status = "watching"
                 self._conn.execute(
-                    "INSERT OR REPLACE INTO trade_plans (plan_id, run_date, code, name, created_at, status, actionable, allocated_pct, plan_json) VALUES (?,?,?,?,?,?,?,?,?)",
+                    "INSERT OR REPLACE INTO trade_plans (plan_id, run_date, code, name, created_at, status, actionable, allocated_pct, plan_json, batch_id) VALUES (?,?,?,?,?,?,?,?,?,?)",
                     (plan_id, run_date, p["code"], p["name"], p.get("created_at") or now, status, int(bool(p.get("actionable"))),
-                     float(p.get("allocated_position_pct") or 0.0), json.dumps(p, ensure_ascii=False)),
+                     float(p.get("allocated_position_pct") or 0.0), json.dumps(p, ensure_ascii=False), batch),
                 )
                 saved.append({"code": p["code"], "name": p["name"], "plan_id": plan_id, "status": status})
             self._conn.commit()
         return saved
 
     def get_active_plans(self) -> list[dict[str, Any]]:
-        rows = self._query("SELECT plan_id, status, plan_json FROM trade_plans WHERE status IN ('watching','holding') ORDER BY run_date, plan_id")
+        rows = self._query("SELECT plan_id, run_date, batch_id, status, plan_json FROM trade_plans WHERE status IN ('watching','holding') ORDER BY run_date, plan_id")
         out = []
         for r in rows:
             plan = json.loads(r["plan_json"])
             plan["plan_id"] = r["plan_id"]
             plan["status"] = r["status"]
+            plan.setdefault("run_date", r.get("run_date"))
+            plan.setdefault("batch_id", r.get("batch_id"))
             out.append(plan)
         return out
 
@@ -194,7 +216,7 @@ class Storage:
     def set_plan_status(self, plan_id: str, status: str) -> None:
         self._execute("UPDATE trade_plans SET status=? WHERE plan_id=?", (status, plan_id))
 
-    def expire_plans_before(self, latest_run_date: str | None) -> int:
+    def expire_plans_before(self, latest_run_date: str | None, latest_batch_id: str | None = None) -> int:
         """V2.0 跨日计划隔离：把非最新交易日生成、仍未触发买入的旧计划标记为 expired。
 
         - 只处理 status IN ('watching','active') 且 paper_positions 未形成持仓（remaining_shares=0）的计划；
@@ -204,9 +226,15 @@ class Storage:
         if not latest_run_date:
             return 0
         with self._lock:
-            rows = self._conn.execute(
-                "SELECT plan_id, code FROM trade_plans WHERE status IN ('watching','active') AND run_date<>?", (latest_run_date,)
-            ).fetchall()
+            if latest_batch_id:
+                rows = self._conn.execute(
+                    "SELECT plan_id, code FROM trade_plans WHERE status IN ('watching','active') AND (run_date<>? OR batch_id IS NULL OR batch_id<>?)",
+                    (latest_run_date, latest_batch_id),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT plan_id, code FROM trade_plans WHERE status IN ('watching','active') AND run_date<>?", (latest_run_date,)
+                ).fetchall()
             if not rows:
                 return 0
             held_codes: set[str] = set()

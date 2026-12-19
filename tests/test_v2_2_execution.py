@@ -30,7 +30,12 @@ def cfg() -> dict:
 
 @pytest.fixture()
 def v2cfg(cfg) -> dict:
-    return copy.deepcopy(cfg["screener"]["strategies"]["mainline_leader_v2"])
+    # 本文件断言 V2.2 倒U型RS/三档止盈等旧规则；正式默认 V2.5 行为由 test_v25_pro.py 覆盖。
+    c = copy.deepcopy(cfg["screener"]["strategies"]["mainline_leader_v2"])
+    c["risk"].update({"atr_stop_k": 2.2, "max_stop_loss_pct": 9.0})
+    c["v24"]["enabled"] = False
+    c["v25"]["enabled"] = False
+    return c
 
 
 class FakeFetcher:
