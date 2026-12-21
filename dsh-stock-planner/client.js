@@ -3,7 +3,7 @@
  *
  * One React page mounted in the `main` slot and one panel button in
  * `sidebar.panellist`. Layout follows the Argus style: self-drawn title bar,
- * top menu tabs, left list, right content. Deep navy base + one cyan accent;
+ * top menu tabs, left list, right content. Deep slate base + one steel-blue accent;
  * red/green appear only on up/down numbers (A-share convention).
  *
  * Every number comes from the Python engine through /api/dsh-stock-planner/*;
@@ -17,12 +17,17 @@ window.__ModuleLoader__.load({
     const NS = 'dsh-stock-planner'
     const API = 'api/dsh-stock-planner'
 
+    /* Deep slate surfaces, one steel-blue accent, softened semantic tones (red up / green down kept). */
     const C = {
-      bg: '#050608', bg2: '#0a0c0f', panel: '#0f1216', hover: '#161b22',
-      border: '#1c222a', borderStrong: '#2a3340', text: '#e6edf3', dim: '#8b98a8',
-      faint: '#556170', accent: '#22d3ee', accentDim: '#0e7490', accentSoft: '#0c2b33',
-      up: '#f87171', down: '#34d399', warn: '#fbbf24',
+      bg: '#0b1118', bg2: '#0e1620', panel: '#121b26', hover: '#182330',
+      border: '#1e2a38', borderStrong: '#2c3c4e', text: '#e4ebf3', dim: '#93a3b6',
+      faint: '#73879c', accent: '#5fa8e8', accentDim: '#2a5a80', accentSoft: '#11283a',
+      up: '#e57878', down: '#3fbf96', warn: '#d9aa5b', violet: '#9aa6e0',
     }
+    /** Translucent tint of a palette hex colour, so borders / badges follow the palette. */
+    const rgba = (hex, alpha) => { const n = parseInt(hex.slice(1), 16); return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${alpha})` }
+    /** Cadence of the automatic real-portfolio quote refresh while the 持仓 view is visible. */
+    const AUTO_REFRESH_MS = 30000
     const FONT = '"Microsoft YaHei UI","PingFang SC","Segoe UI",system-ui,sans-serif'
     const MONO = '"Cascadia Mono","JetBrains Mono",Consolas,monospace'
 
@@ -99,10 +104,14 @@ window.__ModuleLoader__.load({
     /** One style sheet rendered with the page so it unmounts together with it. */
     const pageStyles = `
       main tr[tabindex="0"] { cursor: pointer; }
-      main tr[tabindex="0"]:hover td { background: rgba(34,211,238,0.06); }
-      main tr[tabindex="0"]:focus-visible td { outline: 1px solid #22d3ee66; outline-offset: -1px; }
+      main tr[tabindex="0"]:hover td { background: ${rgba(C.accent, 0.07)}; }
+      main tr[tabindex="0"]:focus-visible td { outline: 1px solid ${C.accent}66; outline-offset: -1px; }
       @keyframes sp-shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
       @keyframes sp-drawer { from { transform: translateX(24px); opacity: 0; } to { transform: translateX(0); opacity: 1; } }
+      @keyframes sp-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
+      main button:not(:disabled) { transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, filter 0.15s ease; }
+      main button:not(:disabled):hover { filter: brightness(1.14); }
+      main button:focus-visible { outline: 1px solid ${C.accent}; outline-offset: 1px; }
       @media (max-width: 1100px) { .sp-dash-grid { grid-template-columns: minmax(0, 1fr) !important; } }
     `
 
@@ -252,7 +261,7 @@ window.__ModuleLoader__.load({
     function Skeleton(props) {
       const rows = props.rows ?? 6
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8, padding: '4px 0' } }, [
-        ...Array.from({ length: rows }, (_, i) => h('div', { key: i, style: { height: props.height ?? 18, borderRadius: 4, width: i === 0 ? '38%' : `${88 - (i % 3) * 9}%`, background: 'linear-gradient(90deg,#0f1216 0%,#171d25 50%,#0f1216 100%)', backgroundSize: '200% 100%', animation: 'sp-shimmer 1.4s ease-in-out infinite' } })),
+        ...Array.from({ length: rows }, (_, i) => h('div', { key: i, style: { height: props.height ?? 18, borderRadius: 4, width: i === 0 ? '38%' : `${88 - (i % 3) * 9}%`, background: `linear-gradient(90deg,${C.panel} 0%,${C.hover} 50%,${C.panel} 100%)`, backgroundSize: '200% 100%', animation: 'sp-shimmer 1.4s ease-in-out infinite' } })),
       ])
     }
 
@@ -319,7 +328,7 @@ window.__ModuleLoader__.load({
           return h('tr', {
             key: p.plan_id || p.code, onClick: () => onPick(p.code), ...rowProps(() => onPick(p.code)),
             'aria-selected': active,
-            style: { cursor: 'pointer', background: active ? C.accentSoft : (i % 2 ? 'transparent' : 'rgba(255,255,255,0.018)'), outline: active ? `1px solid ${C.accentDim}` : 'none' },
+            style: { cursor: 'pointer', background: active ? C.accentSoft : (i % 2 ? 'transparent' : 'rgba(255,255,255,0.022)'), outline: active ? `1px solid ${C.accentDim}` : 'none' },
           }, [
             h('td', { key: 'n', style: { padding: '6px 6px', borderBottom: `1px solid ${C.border}`, whiteSpace: 'nowrap', verticalAlign: 'middle' }, title: `${p.code} ${p.name}${industry ? ' · ' + industry : ''}` }, [
               h('div', { key: 'c', style: { display: 'flex', alignItems: 'baseline', gap: 6 } }, [
@@ -446,7 +455,7 @@ window.__ModuleLoader__.load({
           ]),
         ]),
         // V2.0 风控锁定提示：今日计划在顶部风控禁止新开仓 / 总仓位 ≤ 0 时强制锁定，仓位显示 0
-        locked ? h('div', { key: 'locked', style: { margin: '10px 14px 0', padding: '8px 10px', background: watchOnly ? 'rgba(139,152,168,0.07)' : 'rgba(251,191,36,0.08)', border: watchOnly ? `1px solid ${C.borderStrong}` : '1px solid rgba(251,191,36,0.32)', borderRadius: 6, fontSize: 12, color: watchOnly ? C.text : C.warn, lineHeight: 1.65 } }, [
+        locked ? h('div', { key: 'locked', style: { margin: '10px 14px 0', padding: '8px 10px', background: watchOnly ? 'rgba(147,163,182,0.07)' : 'rgba(217,170,91,0.08)', border: watchOnly ? `1px solid ${C.borderStrong}` : '1px solid rgba(217,170,91,0.32)', borderRadius: 6, fontSize: 12, color: watchOnly ? C.text : C.warn, lineHeight: 1.65 } }, [
           h('div', { key: 't', style: { fontWeight: 700 } }, watchOnly ? '🔒 观察名单锁定：仅作技术结构与关键价位复盘 · 不生成交易计划 · 建议仓位 0%' : `⛔ 风控锁定：${marketStatus?.label ?? '弱势空仓'} · 建议总仓位 ≤ ${fixed(marketStatus?.max_total_position_pct, 0)}% · 禁止新开仓`),
           h('div', { key: 'd', style: { color: C.dim, marginTop: 2 } }, plan.blocked_reason || (watchOnly ? '观察名单不生成交易计划、不分配仓位，仅保留关键价位用于技术结构复盘。' : '本计划今日不可执行、实际建议仓位为 0%，仅保留价位用于研究与条件跟踪；待大盘恢复允许做多后需重新评估。')),
         ]) : null,
@@ -516,7 +525,7 @@ window.__ModuleLoader__.load({
             h('div', { key: 'trail', style: { fontSize: 11, color: C.faint, marginTop: 6, lineHeight: 1.6 } }, watchOnly ? `V2.5 移动止盈口径参考：浮盈达到 +${fixed(plan.trailing_stop?.activate_after_gain_pct, 0)}% 后启动，回撤 ${fixed(plan.trailing_stop?.trail_distance_pct, 0)}% 触发；观察名单不自动执行卖出。` : `移动止盈：浮盈达到 +${fixed(plan.trailing_stop?.activate_after_gain_pct, 0)}% 后启动，从最高价回撤 ${fixed(plan.trailing_stop?.trail_distance_pct, 0)}% 触发；浮盈超过 +${fixed(plan.trailing_stop?.tighten_after_gain_pct, 0)}% 后回撤阈值收紧至 ${fixed(plan.trailing_stop?.tighten_distance_pct, 0)}%。`),
           ]),
           // risk discipline
-          h('div', { key: 'disc', style: { background: 'rgba(251,191,36,0.05)', border: '1px solid rgba(251,191,36,0.25)', borderRadius: 8, padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 4 } }, [
+          h('div', { key: 'disc', style: { background: 'rgba(217,170,91,0.05)', border: '1px solid rgba(217,170,91,0.25)', borderRadius: 8, padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 4 } }, [
             h('div', { key: 't', style: { fontSize: 12, fontWeight: 700, color: C.warn, marginBottom: 2 } }, watchOnly ? '风控纪律提醒（观察名单 · 不执行交易）' : '风控纪律提醒'),
             h('div', { key: 'a', style: { fontSize: 12, color: C.text, lineHeight: 1.65 } }, `① 止损：盘中触及 ${fixed(sl)} 按止损价成交（跳空低开按开盘价）；收盘跌破关键支撑次日离场。`),
             h('div', { key: 'b', style: { fontSize: 12, color: C.text, lineHeight: 1.65 } }, `② 仓位：建议 ${fixed(locked ? 0 : plan.allocated_position_pct, 2)}%（${locked ? 0 : (plan.total_shares ?? 0)} 股），单票上限 ${fixed(plan.max_position_pct, 0)}%，最大亏损 ${money(plan.max_loss_amount, 0)} 元（占总资金 ${pct(plan.max_loss_pct_of_capital, 2, false)}）。`),
@@ -648,7 +657,7 @@ window.__ModuleLoader__.load({
           h(Btn, { key: 'run', variant: 'primary', disabled: busy, onClick: onRunScreen }, busy ? t('jobRunning') : t('runScreen')),
         ]),
         // V2.0 实时风控锁定横幅
-        (locked || watchMode) ? h('div', { key: 'lockbar', style: { display: 'flex', alignItems: 'center', gap: 8, padding: '6px 10px', borderRadius: 6, background: watchMode ? 'rgba(139,152,168,0.07)' : 'rgba(251,191,36,0.07)', border: watchMode ? `1px solid ${C.borderStrong}` : '1px solid rgba(251,191,36,0.32)', fontSize: 12, color: watchMode ? C.text : C.warn, flexShrink: 0 } }, [
+        (locked || watchMode) ? h('div', { key: 'lockbar', style: { display: 'flex', alignItems: 'center', gap: 8, padding: '6px 10px', borderRadius: 6, background: watchMode ? 'rgba(147,163,182,0.07)' : 'rgba(217,170,91,0.07)', border: watchMode ? `1px solid ${C.borderStrong}` : '1px solid rgba(217,170,91,0.32)', fontSize: 12, color: watchMode ? C.text : C.warn, flexShrink: 0 } }, [
           h('span', { key: 't', style: { fontWeight: 700 } }, watchMode ? '👁 观察名单回退 · 仅供复盘' : '⛔ 实时风控锁定'),
           h('span', { key: 'd', style: { color: C.text } }, watchMode
             ? `今日可执行计划 0 条 · 自动加载观察名单 ${plans.length} 只 · ${marketStatus?.label ?? '—'} · 建议总仓位 ≤ ${fixed(marketStatus?.max_total_position_pct, 0)}%`
@@ -773,7 +782,7 @@ window.__ModuleLoader__.load({
                 h('tbody', { key: 'b' }, candidates.map((r, i) => {
                   const m = r.metrics ?? {}
                   const active = pickedCode === r.code
-                  return h('tr', { key: r.code, onClick: () => onPick(r.code), ...rowProps(() => onPick(r.code)), style: { cursor: 'pointer', background: active ? C.accentSoft : (i % 2 ? 'transparent' : 'rgba(255,255,255,0.015)') } }, [
+                  return h('tr', { key: r.code, onClick: () => onPick(r.code), ...rowProps(() => onPick(r.code)), style: { cursor: 'pointer', background: active ? C.accentSoft : (i % 2 ? 'transparent' : 'rgba(255,255,255,0.02)') } }, [
                     h('td', { key: 'r', style: td(C.faint) }, String(r.rank ?? i + 1)), h('td', { key: 'c', style: td(C.accent, 'left') }, r.code), h('td', { key: 'n', style: td(C.text, 'left') }, r.name),
                     h('td', { key: 's', style: td(C.accent, 'right') }, fixed(r.score, 1)), h('td', { key: 'g', style: td(C.dim, 'left') }, r.rating ?? '—'),
                     h('td', { key: 'i', style: td(C.dim, 'left') }, m.sw_industry ?? r.sector ?? '—'), h('td', { key: 'p', style: td(C.text, 'right') }, fixed(r.price)),
@@ -883,7 +892,7 @@ window.__ModuleLoader__.load({
                 h('tbody', { key: 'b' }, plans.map((p, i) => {
                   const tg = p.take_profit_targets ?? []
                   const active = p.code === pickedCode
-                  return h('tr', { key: p.plan_id || p.code, onClick: () => onPick(p.code), ...rowProps(() => onPick(p.code)), style: { cursor: 'pointer', background: active ? C.accentSoft : (i % 2 ? 'transparent' : 'rgba(255,255,255,0.015)') } }, [
+                  return h('tr', { key: p.plan_id || p.code, onClick: () => onPick(p.code), ...rowProps(() => onPick(p.code)), style: { cursor: 'pointer', background: active ? C.accentSoft : (i % 2 ? 'transparent' : 'rgba(255,255,255,0.02)') } }, [
                     h('td', { key: 'c', style: td(C.accent) }, p.code), h('td', { key: 'n', style: td() }, p.name), h('td', { key: 'd', style: td(C.dim) }, p.run_date ?? '—'),
                     h('td', { key: 'p', style: td(C.text, 'right') }, fixed(p.current_price)), h('td', { key: 's', style: td(C.text, 'right') }, fixed(p.score, 1)),
                     h('td', { key: 't', style: td(C.accent, 'right') }, fixed(p.entry_trigger_price)), h('td', { key: 'l', style: td(C.warn, 'right') }, fixed(p.stop_loss_price)),
@@ -909,7 +918,7 @@ window.__ModuleLoader__.load({
     /** Field styles shared by the real-portfolio dialogs. */
     const fieldInput = { background: C.bg, color: C.text, border: `1px solid ${C.border}`, borderRadius: 5, padding: '6px 9px', fontSize: 12.5, width: '100%', boxSizing: 'border-box', outline: 'none', fontFamily: MONO }
     const fieldLabel = { fontSize: 11, color: C.dim, marginBottom: 4, display: 'block' }
-    const modalBackdrop = { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.68)', zIndex: 50, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }
+    const modalBackdrop = { position: 'fixed', inset: 0, background: 'rgba(3,7,12,0.72)', zIndex: 50, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }
 
     /** Small labelled form field. */
     function Field(props) {
@@ -928,7 +937,7 @@ window.__ModuleLoader__.load({
     function DialogFrame(props) {
       const { title, subtitle, onClose, children, footer, width } = props
       return h('div', { role: 'dialog', 'aria-modal': 'true', 'aria-label': title, onClick: onClose, style: modalBackdrop }, [
-        h('div', { key: 'dlg', onClick: (e) => e.stopPropagation(), style: { width: width || 500, maxWidth: '100%', maxHeight: '88vh', overflow: 'hidden', background: C.panel, border: `1px solid ${C.borderStrong}`, borderRadius: 10, boxShadow: '0 20px 60px rgba(0,0,0,0.6)', display: 'flex', flexDirection: 'column' } }, [
+        h('div', { key: 'dlg', onClick: (e) => e.stopPropagation(), style: { width: width || 500, maxWidth: '100%', maxHeight: '88vh', overflow: 'hidden', background: C.panel, border: `1px solid ${C.borderStrong}`, borderRadius: 10, boxShadow: '0 20px 60px rgba(3,7,12,0.6)', display: 'flex', flexDirection: 'column' } }, [
           h('div', { key: 'hd', style: { display: 'flex', alignItems: 'center', gap: 8, padding: '11px 14px', borderBottom: `1px solid ${C.border}`, background: C.bg2 } }, [
             h('span', { key: 't', style: { fontSize: 14, fontWeight: 700 } }, title),
             subtitle ? h('span', { key: 'h', style: { fontSize: 11, color: C.faint } }, subtitle) : null,
@@ -1102,7 +1111,7 @@ window.__ModuleLoader__.load({
           h('span', { key: 'a' }, `持仓成本 ${money(estimate)} 元`),
           quote?.ok && quote.price ? h('span', { key: 'b' }, `按现价 ${fixed(quote.price)} 计市值 ${money(quote.price * sharesNum)} 元`) : null,
         ]) : null,
-        error ? h('div', { key: 'err', style: { fontSize: 12, color: C.up, background: 'rgba(248,113,113,0.08)', border: '1px solid rgba(248,113,113,0.3)', borderRadius: 6, padding: '6px 9px', whiteSpace: 'pre-wrap' } }, error) : null,
+        error ? h('div', { key: 'err', style: { fontSize: 12, color: C.up, background: 'rgba(229,120,120,0.08)', border: '1px solid rgba(229,120,120,0.3)', borderRadius: 6, padding: '6px 9px', whiteSpace: 'pre-wrap' } }, error) : null,
         h('div', { key: 'hint', style: { fontSize: 11, color: C.faint, lineHeight: 1.65 } }, editing ? '只修改本行记录的股数、成本、止损/止盈或备注；不会影响现金，也不会产生模拟成交。' : '同一代码已有真实持仓时自动合并加仓（按加权平均成本、累加股数）；这里只记录你的真实仓位，不会扣减现金或产生模拟成交。添加后会立刻尝试刷新实时现价。'),
       ])
     }
@@ -1127,7 +1136,7 @@ window.__ModuleLoader__.load({
         footer: [h(Btn, { key: 'cancel', onClick: onCancel }, '取消'), h(Btn, { key: 'ok', variant: 'primary', disabled: submitting, onClick: submit }, submitting ? '保存中…' : '保存现金')],
       }, [
         h(Field, { key: 'cash', label: '可用现金（元）', type: 'text', inputMode: 'decimal', autoFocus: true, value, onChange: (e) => setValue(e.target.value), hint: '只保存你填写的现金余额，不会根据持仓自动扣款或回款。' }),
-        error ? h('div', { key: 'err', style: { fontSize: 12, color: C.up, background: 'rgba(248,113,113,0.08)', border: '1px solid rgba(248,113,113,0.3)', borderRadius: 6, padding: '6px 9px' } }, error) : null,
+        error ? h('div', { key: 'err', style: { fontSize: 12, color: C.up, background: 'rgba(229,120,120,0.08)', border: '1px solid rgba(229,120,120,0.3)', borderRadius: 6, padding: '6px 9px' } }, error) : null,
       ])
     }
 
@@ -1205,7 +1214,7 @@ window.__ModuleLoader__.load({
           ]),
           h('div', { key: 'k', style: { display: 'flex', flexDirection: 'column', gap: 4 } }, [
             h('div', { key: 't', style: { fontSize: 12, fontWeight: 700, color: C.warn } }, '风险提示'),
-            ...(v.risks ?? []).map((x, i) => h('div', { key: i, style: { fontSize: 12, color: C.dim, lineHeight: 1.65, paddingLeft: 8, borderLeft: '2px solid rgba(251,191,36,0.45)' } }, x)),
+            ...(v.risks ?? []).map((x, i) => h('div', { key: i, style: { fontSize: 12, color: C.dim, lineHeight: 1.65, paddingLeft: 8, borderLeft: '2px solid rgba(217,170,91,0.45)' } }, x)),
           ]),
         ]),
         h('div', { key: 'note', style: { fontSize: 11, color: C.faint, lineHeight: 1.6 } }, `规则化建议（${advice.generated_at ?? ''}），基于实时行情与日K指标自动生成；仅供研究与模拟参考，不构成投资建议，不自动下单。`),
@@ -1241,7 +1250,7 @@ window.__ModuleLoader__.load({
           h('button', { key: 'x', type: 'button', onClick: onClose, style: { marginLeft: 'auto', border: `1px solid ${C.border}`, background: C.bg2, color: C.dim, borderRadius: 4, fontSize: 11, padding: '2px 8px', cursor: 'pointer' } }, '收起'),
         ]),
         h('div', { key: 'list', style: { display: 'flex', flexDirection: 'column', gap: 10 } }, items.map((it) => {
-          if (!it || it.ok === false) return h('div', { key: it?.code ?? Math.random(), style: { fontSize: 12, color: C.warn, padding: '6px 9px', background: 'rgba(251,191,36,0.07)', border: '1px solid rgba(251,191,36,0.25)', borderRadius: 6 } }, `${it?.name ?? ''} ${it?.code ?? ''}：${it?.error ?? '无法分析'}`)
+          if (!it || it.ok === false) return h('div', { key: it?.code ?? Math.random(), style: { fontSize: 12, color: C.warn, padding: '6px 9px', background: 'rgba(217,170,91,0.07)', border: '1px solid rgba(217,170,91,0.25)', borderRadius: 6 } }, `${it?.name ?? ''} ${it?.code ?? ''}：${it?.error ?? '无法分析'}`)
           const saved = byCode[it.code] ?? {}
           const tg = Array.isArray(it.take_profit_targets) ? it.take_profit_targets : []
           const tp1 = tg[0]?.price
@@ -1272,7 +1281,7 @@ window.__ModuleLoader__.load({
               ]),
               h('div', { key: 'k', style: { display: 'flex', flexDirection: 'column', gap: 3 } }, [
                 h('div', { key: 't', style: { fontSize: 11.5, fontWeight: 700, color: C.warn } }, '风险提示'),
-                ...(it.risks ?? []).map((x, i) => h('div', { key: i, style: { fontSize: 11.5, color: C.dim, lineHeight: 1.6, paddingLeft: 8, borderLeft: '2px solid rgba(251,191,36,0.45)' } }, x)),
+                ...(it.risks ?? []).map((x, i) => h('div', { key: i, style: { fontSize: 11.5, color: C.dim, lineHeight: 1.6, paddingLeft: 8, borderLeft: '2px solid rgba(217,170,91,0.45)' } }, x)),
               ]),
             ]),
             it.kline_warning ? h('div', { key: 'kw', style: { fontSize: 11.5, color: C.warn } }, `⚠ ${it.kline_warning}`) : null,
@@ -1305,12 +1314,20 @@ window.__ModuleLoader__.load({
       const [showPool, setShowPool] = React.useState(false)
       const [notice, setNotice] = React.useState(null)
       const [refreshing, setRefreshing] = React.useState(false)
+      const [auto, setAuto] = React.useState(true)
+      const [lastSync, setLastSync] = React.useState(null)
       const [confirmDelete, setConfirmDelete] = React.useState(null)
       const [levels, setLevels] = React.useState({ status: 'idle', data: null, error: null })
       const [adopting, setAdopting] = React.useState(null)
       const [selected, setSelected] = React.useState(null) // {key, code, kind, name, cost?, shares?, stop?}
       const [advice, setAdvice] = React.useState({ status: 'idle', data: null, error: null })
       const advSeq = React.useRef(0)
+      // Latest values for the auto-refresh loop; updating a ref never re-arms the timer.
+      const live = React.useRef({})
+      live.current = { myPositions, onReload, levels, selected, advice, auto }
+      const mounted = React.useRef(true)
+      const inFlight = React.useRef(false)
+      React.useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
       const say = (tone, text) => setNotice({ tone, text })
 
       // When the dashboard reloads, refresh the selected row's advice with the new cost/shares.
@@ -1365,33 +1382,57 @@ window.__ModuleLoader__.load({
         // eslint-disable-next-line react-hooks/exhaustive-deps
       }, [dash?.real_portfolio?.updated_at])
 
-      const refreshQuotes = async () => {
-        setRefreshing(true); setNotice(null)
+      /** Pull live quotes for every real position; `silent` is the automatic pass (no toast for routine success, no spinner). */
+      const refreshQuotes = React.useCallback(async ({ silent = false } = {}) => {
+        if (inFlight.current) return
+        inFlight.current = true
+        if (!silent) { setRefreshing(true); setNotice(null) }
         try {
           const r = await request('real/refresh', {}, { timeoutMs: 45000 })
+          if (!mounted.current) return
           const pf = r?.portfolio ?? {}
           const failed = r?.failed ?? []
           const updated = r?.updated ?? []
-          if (failed.length > 0 && updated.length === 0) say('warn', `行情刷新失败：${r?.quote_error || '实时行情源暂不可用'}（${failed.join('、')}），已保留上次价格`)
-          else if (failed.length > 0) say('warn', `已更新 ${updated.length} 只；${failed.join('、')} 暂未取到最新行情，保留上次价格`)
-          else say('ok', `行情已更新：${updated.length} 只（现价/浮盈已按最新行情重算）`)
-          if (pf.positions) { /* dashboard reload below carries the new state */ }
-          await onReload?.()
+          if (updated.length > 0) setLastSync(Date.now())
+          if (!silent) {
+            if (failed.length > 0 && updated.length === 0) say('warn', `行情刷新失败：${r?.quote_error || '实时行情源暂不可用'}（${failed.join('、')}），已保留上次价格`)
+            else if (failed.length > 0) say('warn', `已更新 ${updated.length} 只；${failed.join('、')} 暂未取到最新行情，保留上次价格`)
+            else say('ok', `行情已更新：${updated.length} 只（现价/浮盈已按最新行情重算）`)
+          } else if (failed.length > 0) {
+            // Auto pass: stay quiet on success, but surface partial/total failure so stale prices are not mistaken for fresh ones.
+            say('warn', updated.length === 0 ? `自动刷新未取到最新行情（${r?.quote_error || '实时行情源暂不可用'}），继续显示上次价格，稍后自动重试` : `自动刷新已更新 ${updated.length} 只；${failed.join('、')} 暂未取到最新行情，稍后自动重试`)
+          }
+          await live.current.onReload?.()
+          if (!mounted.current) return
           // Keep the smart-levels panel in sync: refresh its quote/pnl with the new prices.
-          if (levels.status === 'ready') { try { const lv = await request('real/levels', {}, { timeoutMs: 90000 }); setLevels({ status: 'ready', data: lv, error: null }) } catch { /* keep old panel */ } }
-          if (selected?.kind === 'ledger') { const fresh = pf.positions?.find((x) => x.code === selected.code); if (fresh) runAdvice(realSel(fresh)) }
-        } catch (e) { say('error', `行情刷新失败：${e?.message ?? String(e)}`) } finally { setRefreshing(false) }
-      }
+          if (live.current.levels?.status === 'ready') { try { const lv = await request('real/levels', {}, { timeoutMs: 90000 }); if (mounted.current) setLevels({ status: 'ready', data: lv, error: null }) } catch { /* keep old panel */ } }
+          const sel = live.current.selected
+          if (sel?.kind === 'ledger') {
+            const fresh = pf.positions?.find((x) => x.code === sel.code)
+            // The advice card already reflects this price; skip the reload to avoid flashing a skeleton every cycle.
+            const shownPrice = num(live.current.advice?.data?.price)
+            if (fresh && (!silent || shownPrice === null || Math.abs(shownPrice - (num(fresh.last_price) ?? 0)) >= 0.0001)) runAdvice(realSel(fresh))
+          }
+        } catch (e) {
+          if (mounted.current) say(silent ? 'warn' : 'error', `${silent ? '自动刷新失败' : '行情刷新失败'}：${e?.message ?? String(e)}${silent ? '，稍后自动重试' : ''}`)
+        } finally { inFlight.current = false; if (mounted.current && !silent) setRefreshing(false) }
+      }, [])
+      // Automatic quote refresh: every AUTO_REFRESH_MS while 持仓 is open with holdings; paused when the tab is hidden.
+      React.useEffect(() => {
+        if (!auto || myPositions.length === 0) return undefined
+        const timer = window.setInterval(() => { if (live.current.auto && document.visibilityState === 'visible') refreshQuotes({ silent: true }) }, AUTO_REFRESH_MS)
+        return () => window.clearInterval(timer)
+      }, [auto, myPositions.length, refreshQuotes])
 
       // Tracking pool: sort by status (持仓中 → 待触发 → 观察中 → 已清仓), then by code;
       // each status gets its own colour (cyan / amber / violet / grey) on the badge and the row's left edge.
       const POOL_STATUS_META = {
-        holding: { order: 0, color: C.accent, bg: 'rgba(34,211,238,0.10)' },
-        watching: { order: 1, color: C.warn, bg: 'rgba(251,191,36,0.10)' },
-        observing: { order: 2, color: '#a78bfa', bg: 'rgba(167,139,250,0.10)' },
-        closed: { order: 3, color: C.faint, bg: 'rgba(85,97,112,0.10)' },
+        holding: { order: 0, color: C.accent, bg: 'rgba(95,168,232,0.12)' },
+        watching: { order: 1, color: C.warn, bg: 'rgba(217,170,91,0.12)' },
+        observing: { order: 2, color: C.violet, bg: 'rgba(154,166,224,0.12)' },
+        closed: { order: 3, color: C.faint, bg: 'rgba(115,135,156,0.10)' },
       }
-      const poolMeta = (st) => POOL_STATUS_META[st] ?? { order: 9, color: C.dim, bg: 'rgba(139,152,168,0.08)' }
+      const poolMeta = (st) => POOL_STATUS_META[st] ?? { order: 9, color: C.dim, bg: 'rgba(147,163,182,0.08)' }
       const poolSorted = [...positions].sort((a, b) => {
         const d = poolMeta(a.status).order - poolMeta(b.status).order
         return d !== 0 ? d : String(a.code).localeCompare(String(b.code))
@@ -1450,7 +1491,7 @@ window.__ModuleLoader__.load({
       const posPct = totalAssets > 0 ? (mv / totalAssets) * 100 : null
 
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 } }, [
-        notice ? h('div', { key: 'notice', style: { display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: notice.tone === 'error' ? C.up : notice.tone === 'warn' ? C.warn : C.accent, background: notice.tone === 'error' ? 'rgba(248,113,113,0.08)' : notice.tone === 'warn' ? 'rgba(251,191,36,0.08)' : C.accentSoft, border: `1px solid ${notice.tone === 'error' ? 'rgba(248,113,113,0.3)' : notice.tone === 'warn' ? 'rgba(251,191,36,0.3)' : C.accentDim}`, borderRadius: 6, padding: '6px 10px' } }, [h('span', { key: 't' }, notice.text), h('button', { key: 'x', type: 'button', onClick: () => setNotice(null), style: { marginLeft: 'auto', border: 'none', background: 'transparent', color: C.dim, cursor: 'pointer', fontSize: 14 } }, '×')]) : null,
+        notice ? h('div', { key: 'notice', style: { display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: notice.tone === 'error' ? C.up : notice.tone === 'warn' ? C.warn : C.accent, background: notice.tone === 'error' ? 'rgba(229,120,120,0.08)' : notice.tone === 'warn' ? 'rgba(217,170,91,0.08)' : C.accentSoft, border: `1px solid ${notice.tone === 'error' ? 'rgba(229,120,120,0.3)' : notice.tone === 'warn' ? 'rgba(217,170,91,0.3)' : C.accentDim}`, borderRadius: 6, padding: '6px 10px' } }, [h('span', { key: 't' }, notice.text), h('button', { key: 'x', type: 'button', onClick: () => setNotice(null), style: { marginLeft: 'auto', border: 'none', background: 'transparent', color: C.dim, cursor: 'pointer', fontSize: 14 } }, '×')]) : null,
 
         /* ---- account summary cards: real account only ---- */
         h('div', { key: 'cards', style: { display: 'flex', gap: 10, flexWrap: 'wrap' } }, [
@@ -1475,7 +1516,17 @@ window.__ModuleLoader__.load({
             h('span', { key: 'h', style: { fontSize: 11, color: C.faint } }, '你实际持有的股票；现价来自实时行情，点任意一行查看操作建议（建仓/加仓/做T/减仓/清仓）'),
             h('div', { key: 'spacer', style: { flex: 1 } }),
             h(Btn, { key: 'smart', variant: 'primary', disabled: levels.status === 'loading' || myPositions.length === 0, onClick: runSmartLevels, title: '基于实时行情与日K指标，为全部真实持仓智能推荐止损价与三档止盈价' }, levels.status === 'loading' ? '✦ 智能分析中…' : '✦ 智能止损止盈'),
-            h(Btn, { key: 'rf', disabled: refreshing || myPositions.length === 0, onClick: refreshQuotes, title: '用实时行情刷新全部真实持仓的现价与浮盈' }, refreshing ? '行情刷新中…' : '↻ 刷新行情'),
+            h(Btn, { key: 'rf', variant: auto ? undefined : 'primary', disabled: refreshing || myPositions.length === 0, onClick: () => refreshQuotes(), title: auto ? '立即用实时行情刷新全部真实持仓（自动刷新已开启）' : '自动刷新已暂停 · 点击立即刷新一次行情' }, refreshing ? '行情刷新中…' : '↻ 立即刷新'),
+            h('button', {
+              key: 'auto', type: 'button', role: 'switch', 'aria-checked': auto, 'aria-label': '自动刷新行情',
+              disabled: myPositions.length === 0,
+              onClick: () => { setAuto((on) => !on); setNotice(null) },
+              title: auto ? `每 ${AUTO_REFRESH_MS / 1000} 秒自动刷新一次（仅在本页可见时）· 点击暂停` : `自动刷新已暂停 · 点击恢复每 ${AUTO_REFRESH_MS / 1000} 秒自动刷新`,
+              style: { display: 'inline-flex', alignItems: 'center', gap: 6, border: `1px solid ${auto ? C.accentDim : C.border}`, borderRadius: 6, background: auto ? C.accentSoft : C.bg2, color: auto ? C.accent : C.dim, fontSize: 12, fontWeight: auto ? 600 : 500, padding: '5px 9px', cursor: myPositions.length === 0 ? 'default' : 'pointer', opacity: myPositions.length === 0 ? 0.5 : 1, whiteSpace: 'nowrap' },
+            }, [
+              h('span', { key: 'led', style: { width: 6, height: 6, borderRadius: 3, background: auto ? C.accent : C.faint, display: 'inline-block', animation: auto ? 'sp-pulse 2.4s ease-in-out infinite' : 'none' } }),
+              `自动刷新 · ${AUTO_REFRESH_MS / 1000} 秒`,
+            ]),
             h(Btn, { key: 'pool', onClick: () => setShowPool(true), title: '从模拟持仓追踪池 / 交易计划中选择一只加入真实持仓' }, '⇩ 从追踪池加入'),
             h(Btn, { key: 'add', onClick: () => { setAddPreset(null); setShowAdd(true) }, title: '搜索任意 A 股并添加到真实持仓' }, '＋ 添加真实持仓'),
           ]),
@@ -1504,7 +1555,7 @@ window.__ModuleLoader__.load({
                       h('button', { key: 'v', type: 'button', title: '查看操作建议', onClick: (e) => { e.stopPropagation(); pick(sel) }, style: { border: `1px solid ${C.accentDim}`, background: selected?.key === sel.key ? C.accentSoft : C.bg2, color: C.accent, borderRadius: 4, fontSize: 11, padding: '2px 7px', cursor: 'pointer', marginRight: 4 } }, selected?.key === sel.key ? '查看中' : '建议'),
                       h('button', { key: 'e', type: 'button', title: '编辑股数 / 成本 / 止损止盈 / 备注', onClick: (e) => { e.stopPropagation(); setEditing(p) }, style: { border: `1px solid ${C.border}`, background: C.bg2, color: C.text, borderRadius: 4, fontSize: 11, padding: '2px 7px', cursor: 'pointer', marginRight: 4 } }, '编辑'),
                       confirmDelete === p.code
-                        ? [h('button', { key: 'y', type: 'button', title: '确认删除', onClick: (e) => { e.stopPropagation(); removeReal(p) }, style: { border: `1px solid ${C.up}`, background: 'rgba(248,113,113,0.12)', color: C.up, borderRadius: 4, fontSize: 11, padding: '2px 7px', cursor: 'pointer', marginRight: 4 } }, '确认删除'),
+                        ? [h('button', { key: 'y', type: 'button', title: '确认删除', onClick: (e) => { e.stopPropagation(); removeReal(p) }, style: { border: `1px solid ${C.up}`, background: 'rgba(229,120,120,0.12)', color: C.up, borderRadius: 4, fontSize: 11, padding: '2px 7px', cursor: 'pointer', marginRight: 4 } }, '确认删除'),
                            h('button', { key: 'n', type: 'button', onClick: (e) => { e.stopPropagation(); setConfirmDelete(null) }, style: { border: `1px solid ${C.border}`, background: C.bg2, color: C.dim, borderRadius: 4, fontSize: 11, padding: '2px 7px', cursor: 'pointer' } }, '取消')]
                         : h('button', { key: 'd', type: 'button', title: '从真实持仓删除（仅删记录，不影响现金）', onClick: (e) => { e.stopPropagation(); setConfirmDelete(p.code) }, style: { border: `1px solid ${C.border}`, background: C.bg2, color: C.dim, borderRadius: 4, fontSize: 11, padding: '2px 7px', cursor: 'pointer' } }, '删除'),
                     ]),
@@ -1513,6 +1564,7 @@ window.__ModuleLoader__.load({
               ])),
           h('div', { key: 'foot', style: { display: 'flex', alignItems: 'center', gap: 10, marginTop: 8, flexWrap: 'wrap', fontSize: 11, color: C.faint, lineHeight: 1.6 } }, [
             h('span', { key: 'f1' }, '口径：市值 = 现价 × 股数；浮动盈亏 = 市值 − 成本价 × 股数；总资产 = 手动设置的现金 + 持仓市值；盈亏率 = 浮动盈亏 ÷ 持仓成本。'),
+            h('span', { key: 'sync', style: { color: auto && myPositions.length > 0 ? C.dim : C.faint } }, myPositions.length === 0 ? '自动刷新待命 · 添加持仓后生效' : auto ? `自动刷新已开启 · 每 ${AUTO_REFRESH_MS / 1000} 秒${lastSync ? ` · 上次成功 ${timeText(lastSync)}` : ''}` : '自动刷新已暂停'),
             h('span', { key: 'f2', style: { marginLeft: 'auto', fontFamily: MONO } }, `台账 ${real?.path ? String(real.path).replace(/\\/g, '/') : '—'}`),
           ]),
         ]),
@@ -1549,7 +1601,7 @@ window.__ModuleLoader__.load({
                     h('td', { key: 'm', style: { ...td(C.text, 'right'), fontFamily: MONO } }, fixed(p.ma20)), h('td', { key: 'lp', style: { ...td(C.text, 'right'), fontFamily: MONO } }, fixed(p.state?.last_price)),
                     h('td', { key: 'u', style: td(C.dim) }, String(p.updated_at ?? '').slice(0, 10)),
                     h('td', { key: 'note', style: td(C.faint) }, p.remaining_shares === 0 && p.status !== 'closed' ? `计划买入 ${p.original_shares ?? 0} 股，等待触发` : (p.status === 'closed' ? `已清仓 · 实现盈亏 ${money(p.state?.realized_pnl)}` : `成本 ${fixed(p.avg_cost)} · 峰值 ${fixed(p.state?.peak_close)}`)),
-                    h('td', { key: 'add', style: td() }, h('button', { type: 'button', title: held ? '已在真实持仓中，点击可继续加仓' : '把这只见标的加入真实持仓', onClick: (e) => { e.stopPropagation(); const it = poolItems.find((x) => x.code === p.code); if (it) addFromPool(it) }, style: { border: `1px solid ${held ? C.warn : C.accentDim}`, background: held ? 'rgba(251,191,36,0.08)' : C.accentSoft, color: held ? C.warn : C.accent, borderRadius: 4, fontSize: 11, padding: '2px 8px', cursor: 'pointer', whiteSpace: 'nowrap' } }, held ? '加仓' : '＋ 加入持仓')),
+                    h('td', { key: 'add', style: td() }, h('button', { type: 'button', title: held ? '已在真实持仓中，点击可继续加仓' : '把这只见标的加入真实持仓', onClick: (e) => { e.stopPropagation(); const it = poolItems.find((x) => x.code === p.code); if (it) addFromPool(it) }, style: { border: `1px solid ${held ? C.warn : C.accentDim}`, background: held ? 'rgba(217,170,91,0.08)' : C.accentSoft, color: held ? C.warn : C.accent, borderRadius: 4, fontSize: 11, padding: '2px 8px', cursor: 'pointer', whiteSpace: 'nowrap' } }, held ? '加仓' : '＋ 加入持仓')),
                   ])
                 })),
               ])),
@@ -1597,7 +1649,7 @@ window.__ModuleLoader__.load({
       const visible = marks.filter((m) => num(m.v) !== null && num(m.v) >= lo && num(m.v) <= hi)
       const stopX = pos(item.stop_loss); const tpX = pos(item.take_profit_targets?.[0]?.price ?? item.price); const priceX = pos(item.price)
       return h('div', { style: { padding: '14px 6px 30px', position: 'relative' } }, [
-        h('div', { key: 'bar', style: { height: 6, borderRadius: 3, background: `linear-gradient(90deg, rgba(251,191,36,0.45) 0%, rgba(251,191,36,0.25) ${stopX}%, rgba(34,211,238,0.35) ${priceX}%, rgba(248,113,113,0.35) ${tpX}%, rgba(248,113,113,0.15) 100%)`, position: 'relative' } }),
+        h('div', { key: 'bar', style: { height: 6, borderRadius: 3, background: `linear-gradient(90deg, rgba(217,170,91,0.45) 0%, rgba(217,170,91,0.25) ${stopX}%, rgba(95,168,232,0.35) ${priceX}%, rgba(229,120,120,0.35) ${tpX}%, rgba(229,120,120,0.15) 100%)`, position: 'relative' } }),
         ...visible.map((m) => {
           const x = pos(m.v)
           return h('div', { key: m.k, style: { position: 'absolute', left: `calc(${x}% + 6px)`, top: 6, transform: 'translateX(-50%)', display: 'flex', flexDirection: 'column', alignItems: 'center', pointerEvents: 'none' } }, [
@@ -1685,7 +1737,7 @@ window.__ModuleLoader__.load({
     function AnalysisCard(props) {
       const { item, onAdopt, adopting, mode } = props
       const [open, setOpen] = React.useState(true)
-      if (!item || item.ok === false) return h('div', { style: { fontSize: 12, color: C.warn, padding: '8px 10px', border: '1px solid rgba(251,191,36,0.3)', borderRadius: 8 } }, `${item?.name ?? ''} ${item?.code ?? ''}：${item?.error ?? '分析失败'}`)
+      if (!item || item.ok === false) return h('div', { style: { fontSize: 12, color: C.warn, padding: '8px 10px', border: '1px solid rgba(217,170,91,0.3)', borderRadius: 8 } }, `${item?.name ?? ''} ${item?.code ?? ''}：${item?.error ?? '分析失败'}`)
       const v = item.verdict ?? {}
       const tone = ANALYSIS_TONE[v.tone] ?? C.dim
       const ind = item.indicators ?? {}
@@ -1757,7 +1809,7 @@ window.__ModuleLoader__.load({
             ]),
             h('div', { key: 'k', style: { display: 'flex', flexDirection: 'column', gap: 3 } }, [
               h('div', { key: 't', style: { fontSize: 11.5, fontWeight: 700, color: C.warn } }, '风险提示'),
-              ...(item.risks ?? []).map((x, i) => h('div', { key: i, style: { fontSize: 11.5, color: C.dim, lineHeight: 1.6, paddingLeft: 8, borderLeft: '2px solid rgba(251,191,36,0.45)' } }, x)),
+              ...(item.risks ?? []).map((x, i) => h('div', { key: i, style: { fontSize: 11.5, color: C.dim, lineHeight: 1.6, paddingLeft: 8, borderLeft: '2px solid rgba(217,170,91,0.45)' } }, x)),
             ]),
           ]),
         ]) : null,
@@ -1823,7 +1875,7 @@ window.__ModuleLoader__.load({
       const modeNote = data?.mode === 'intraday' ? '盘中口径：看当日涨跌/量比/换手/日内位置/相对上证，给当日可执行动作' : '收盘口径：看均线结构/趋势阶段/量价/20 日强度，给持仓管理与次日预案'
       const tabBtn = (id, label) => h('button', { key: id, type: 'button', onClick: () => setMode(id), style: { border: `1px solid ${mode === id ? C.accent : C.border}`, background: mode === id ? C.accentSoft : C.bg2, color: mode === id ? C.accent : C.dim, borderRadius: 5, fontSize: 12, fontWeight: mode === id ? 700 : 500, padding: '4px 10px', cursor: 'pointer' } }, label)
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 } }, [
-        notice ? h('div', { key: 'notice', style: { display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: notice.tone === 'error' ? C.up : C.accent, background: notice.tone === 'error' ? 'rgba(248,113,113,0.08)' : C.accentSoft, border: `1px solid ${notice.tone === 'error' ? 'rgba(248,113,113,0.3)' : C.accentDim}`, borderRadius: 6, padding: '6px 10px' } }, [h('span', { key: 't' }, notice.text), h('button', { key: 'x', type: 'button', onClick: () => setNotice(null), style: { marginLeft: 'auto', border: 'none', background: 'transparent', color: C.dim, cursor: 'pointer', fontSize: 14 } }, '×')]) : null,
+        notice ? h('div', { key: 'notice', style: { display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: notice.tone === 'error' ? C.up : C.accent, background: notice.tone === 'error' ? 'rgba(229,120,120,0.08)' : C.accentSoft, border: `1px solid ${notice.tone === 'error' ? 'rgba(229,120,120,0.3)' : C.accentDim}`, borderRadius: 6, padding: '6px 10px' } }, [h('span', { key: 't' }, notice.text), h('button', { key: 'x', type: 'button', onClick: () => setNotice(null), style: { marginLeft: 'auto', border: 'none', background: 'transparent', color: C.dim, cursor: 'pointer', fontSize: 14 } }, '×')]) : null,
         h(Panel, { key: 'bar', style: { padding: '10px 12px' } }, [
           h('div', { key: 'row1', style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } }, [
             h('span', { key: 't', style: { fontSize: 13, fontWeight: 700, color: C.accent } }, '✦ 持仓分析'),
@@ -2033,7 +2085,7 @@ window.__ModuleLoader__.load({
             h('span', { key: 'u', style: { fontSize: 12, color: C.dim } }, `样本 ${uni.stocks ?? '—'} 只 · ${uni.trading_days ?? '—'} 个交易日 · ${uni.start ?? '—'} ~ ${uni.end ?? '—'} · 最长持有 ${bt.max_hold_days ?? '—'} 日`),
             h('span', { key: 'c', style: { marginLeft: 'auto', fontSize: 11, color: C.faint } }, `生成于 ${String(bt.created_at ?? '').replace('T', ' ').slice(0, 16)}`),
           ]),
-          h('div', { key: 'warn', style: { fontSize: 12, color: C.warn, background: 'rgba(251,191,36,0.07)', border: '1px solid rgba(251,191,36,0.28)', borderRadius: 6, padding: '6px 9px', lineHeight: 1.6 } }, '诚实结论：本次小样本、该市场区间内四套策略均为负收益（D 回踩相对最好），没有任何一套已被证明具有稳定正收益；评分越高短期表现反而越差。仅作研发对照，不构成实盘盈利预期。'),
+          h('div', { key: 'warn', style: { fontSize: 12, color: C.warn, background: 'rgba(217,170,91,0.07)', border: '1px solid rgba(217,170,91,0.28)', borderRadius: 6, padding: '6px 9px', lineHeight: 1.6 } }, '诚实结论：本次小样本、该市场区间内四套策略均为负收益（D 回踩相对最好），没有任何一套已被证明具有稳定正收益；评分越高短期表现反而越差。仅作研发对照，不构成实盘盈利预期。'),
         ]),
         h(Panel, { key: 'tbl' }, [
           h('div', { key: 't', style: { fontSize: 13, fontWeight: 700, marginBottom: 6 } }, '策略指标总览（点击一行切换下方曲线）'),
@@ -2464,7 +2516,7 @@ window.__ModuleLoader__.load({
 
       return h('div', { key: 'layout', style: { display: 'flex', flexDirection: 'column', width: '100%', height: '100%', minHeight: 0, boxSizing: 'border-box', background: C.bg, color: C.text, fontFamily: FONT, fontSize: 13, overflow: 'hidden' } }, [
         h('style', { key: 'styles', dangerouslySetInnerHTML: { __html: pageStyles } }),
-        h('header', { key: 'titlebar', style: { display: 'flex', alignItems: 'center', gap: 10, padding: '9px 16px', background: '#020203', borderBottom: `1px solid ${C.border}`, flexShrink: 0 } }, [
+        h('header', { key: 'titlebar', style: { display: 'flex', alignItems: 'center', gap: 10, padding: '9px 16px', background: C.bg2, borderBottom: `1px solid ${C.border}`, flexShrink: 0 } }, [
           h('div', { key: 'logo', style: { width: 24, height: 24, borderRadius: 6, background: C.accentSoft, border: `1px solid ${C.accentDim}`, display: 'flex', alignItems: 'center', justifyContent: 'center', color: C.accent, fontWeight: 800, fontSize: 13 } }, 'A'),
           h('span', { key: 'title', style: { fontSize: 14, fontWeight: 700, letterSpacing: 0.3 } }, 'A股选股与交易计划'),
           h('span', { key: 'sep', style: { color: C.faint } }, '/'),
@@ -2476,7 +2528,7 @@ window.__ModuleLoader__.load({
           ]),
         ]),
         h(MarketStatusBar, { key: 'statusbar', market: dash.data?.market_status ?? null, health: health.data, healthError: health.status === 'error', busy, job, onRunScreen: () => startJob('screen', {}, 'screen'), onRefreshHealth: refreshHealth }),
-        h('nav', { key: 'menu', style: { display: 'flex', alignItems: 'center', gap: 2, padding: '0 12px', background: '#030405', borderBottom: `1px solid ${C.border}`, flexShrink: 0, overflowX: 'auto' } },
+        h('nav', { key: 'menu', style: { display: 'flex', alignItems: 'center', gap: 2, padding: '0 12px', background: C.bg, borderBottom: `1px solid ${C.border}`, flexShrink: 0, overflowX: 'auto' } },
           VIEWS.map((v) => {
             const active = v.id === view
             return h('button', {
