@@ -564,6 +564,7 @@ def render_compare(payload: dict[str, Any], diag: dict[str, Any] | None = None) 
     variants = {v["name"]: v for v in payload["variants"]}
     meta = payload.get("meta") or {}
     lines = ["# V2.3 大样本三代对比报告（V2.1 / V2.2 / V2.3）", "",
+             "> ⚠️ **样本内迭代声明**：V2.2 → V2.7 的每一版都在同一份 800 只 × 约 800 个交易日的旧样本上反复调参并按同一套指标挑选，版本间差异属于**样本内拟合**，不能当作样本外有效性证据。请看扩容后 2256 只（含退市股）报告 `backtest_latest.md` 的“时间顺序滚动验证”与“留出集单次验证”两节。", "",
              f"- 生成时间：{payload['created_at']}",
              f"- 样本：{meta.get('stocks', '—')} 只股票 / {meta.get('trading_days', '—')} 交易日（{meta.get('start', '—')} ~ {meta.get('end', '—')}）",
              "- 执行引擎：PortfolioBacktester._run_v2_plans（T+1、低吸区间/触发价、止损、三档止盈、ATR 自适应移动止盈、隔夜高开>2.5%作废 breakout 追高、时间止损、佣金/印花税/过户费/滑点）",

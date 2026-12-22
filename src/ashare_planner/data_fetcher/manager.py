@@ -445,7 +445,7 @@ class MarketDataFetcher:
         # 1) 腾讯
         try:
             tcfg = self.config["data_sources"]["tencent"]
-            url = tcfg["kline_url"].format(symbol=sym, period="day", count=int(count), adjust="qfq")
+            url = tcfg["kline_url"].format(symbol=sym, period="day", start="", end="", count=int(count), adjust="qfq")
             rows = self.http.get("tencent", url, referer=tcfg.get("referer"), encoding=tcfg.get("encoding", "gbk"),
                                  parse=lambda text: _parse_tencent_index(text, sym))
             return self._cache_index(key, rows, use_cache)

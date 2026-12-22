@@ -17,6 +17,11 @@ from .base import DataSource, ParseError, SourceError, normalize_symbol, pct, ro
 
 _LINE_RE = re.compile(r'v_([a-z]{2}\d{6})="([^"]*)"')
 
+# 腾讯 fqkline 单次最多返回 800 根日K；请求更大 count 会被截断为最近 800 根。
+KLINE_PAGE_LIMIT = 800
+# 分页上限（800 × 8 ≈ 25 年），防止异常数据导致无限翻页。
+KLINE_MAX_PAGES = 8
+
 
 def _f(parts: list[str], idx: int) -> str:
     return parts[idx] if idx < len(parts) else ""
@@ -106,17 +111,48 @@ class TencentSource(DataSource):
             parse=parse_tencent_quotes,
         )
 
-    def fetch_daily_bars(self, code: str, count: int = 120, adjust: str = "qfq") -> list[dict[str, Any]]:
+    def fetch_daily_bars(self, code: str, count: int = 120, adjust: str = "qfq", *,
+                         start: str = "", end: str = "") -> list[dict[str, Any]]:
+        """获取日K；count 超过单次上限（800 根）时按 end 游标向前分页拼接。
+
+        腾讯 fqkline 单次最多返回 800 根，count 传更大值会被截断为最近 800 根，
+        因此多年历史必须分页：每次取一页，再把 end 设为该页最早日期继续向前翻，
+        按日期去重（相邻页有 1 根重叠）后按时间升序返回。
+        """
         sym = normalize_symbol(code)
         adj = adjust if adjust in ("qfq", "hfq") else ""
-        # 腾讯 fqkline 的 param 格式：symbol,day,,,count,adjust；不复权时末尾留空
-        url = self.source_cfg["kline_url"].format(symbol=sym, period="day", count=int(count), adjust=adj)
+        want = max(1, int(count))
+        page = min(want, KLINE_PAGE_LIMIT)
+        merged: dict[str, dict[str, Any]] = {}
+        cursor_end = str(end or "")
+        for _ in range(KLINE_MAX_PAGES):
+            rows = self._fetch_page(sym, adj, start=str(start or ""), end=cursor_end, count=page)
+            if not rows:
+                break
+            before = len(merged)
+            for row in rows:
+                merged[str(row["date"])] = row
+            if len(merged) == before:
+                break  # 页面不再推进，避免死循环
+            oldest = min(merged)
+            if start and oldest <= str(start):
+                break
+            if len(rows) < page:
+                break  # 已到该股最早一根
+            cursor_end = oldest
+            if len(merged) >= want:
+                break
+        rows_sorted = [merged[d] for d in sorted(merged)]
+        return rows_sorted[-want:] if len(rows_sorted) > want else rows_sorted
+
+    def _fetch_page(self, sym: str, adj: str, *, start: str, end: str, count: int) -> list[dict[str, Any]]:
+        url = self.source_cfg["kline_url"].format(symbol=sym, period="day", start=start, end=end, count=int(count), adjust=adj)
         return self.http.get(
             self.name,
             url,
             referer=self.source_cfg.get("referer"),
             encoding=self.source_cfg.get("encoding", "gbk"),
-            parse=lambda text: parse_tencent_kline(text, sym, adjust),
+            parse=lambda text: parse_tencent_kline(text, sym, adj),
         )
 
 
@@ -161,11 +197,26 @@ def parse_tencent_kline(text: str, symbol: str, adjust: str = "qfq") -> list[dic
                 "high": to_float(item[3]),
                 "low": to_float(item[4]),
                 "volume": volume_lots,           # 手
-                "amount": to_float(item[6]) if len(item) > 6 else None,
+                "amount": _kline_amount(item),
                 "source": "tencent",
                 "adjust": adjust,
             }
         )
     rows.sort(key=lambda r: r["date"])
     return rows
+
+
+def _kline_amount(item: list | tuple) -> float | None:
+    """腾讯 fqkline 行的成交额（元）。
+
+    行结构：[日期, 开, 收, 高, 低, 成交量(手), 分红信息(dict), 换手率, 成交额(万元), ...]
+    第 7 项是分红字典而不是成交额，早期代码把 dict 直接转 float 得到 None，
+    导致历史库 60 万行 amount 全为 NULL；成交额实际在第 9 项（万元）。
+    """
+    if len(item) < 9:
+        return None
+    amount_wan = to_float(item[8])
+    if amount_wan is None or amount_wan <= 0:
+        return None
+    return round(amount_wan * 10000.0, 2)
 

@@ -29,7 +29,7 @@ data_sources:
     ttl_seconds: {quote: 3, stock_list: 300, history_daily: 900, fund_flow: 120, sector: 300, dragon_tiger: 86400, stock_profile: 604800}
     stale_if_error: true
     stale_max_age_seconds: 86400
-  tencent: {enabled: true, quote_url: 'https://qt.gtimg.cn/q={symbols}', kline_url: 'https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get?param={symbol},{period},,,{count},{adjust}',
+  tencent: {enabled: true, quote_url: 'https://qt.gtimg.cn/q={symbols}', kline_url: 'https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get?param={symbol},{period},{start},{end},{count},{adjust}',
     encoding: gbk, referer: 'https://gu.qq.com/', supports_batch: true, supports_history: true, supports_depth: false}
   sina: {enabled: true, quote_url: 'https://hq.sinajs.cn/list={symbols}', kline_url: 'https://quotes.sina.cn/cn/api/json_v2.php/CN_MarketDataService.getKLineData?symbol={symbol}&scale={scale}&ma=no&datalen={count}',
     market_list_url: 'https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodeData?page={page}&num=100&sort=symbol&asc=1&node=hs_a&symbol=&_s_r_a=page',
@@ -340,6 +340,7 @@ backtest:
   max_hold_days: 20            # 时间止损：最长持有交易日
   signal_every_n_days: 1       # 策略A信号采样间隔
   folds: 3                     # 时间顺序滚动验证折数
+  dense_only: true             # 仅用覆盖率≥95%的连续密集段（2020-09-28 起）作为样本，避免稀疏早年段混入
 
 runtime:
   dry_run: false

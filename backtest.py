@@ -2,7 +2,7 @@
 """历史回测命令行入口（策略 A/B/C/D 对照）。
 
 用法：
-    python backtest.py fetch --limit 800 --count 750 --workers 3   # 抓取前 800 只非ST主板（行业轮转）750根前复权日K
+    python backtest.py fetch --limit 1800 --count 1500 --workers 3  # 抓取前 1800 只（含退市股）约 6 年前复权日K
     python backtest.py sync-live --limit 800                      # 将历史库近期日K同步到实盘缓存（解决量比冷启动）
     python backtest.py status                                     # 查看本地历史库覆盖情况
     python backtest.py run --hold 20 --folds 3                    # 运行四策略对照 + 评分分组 + 滚动验证，输出到 data/exports/backtest/
@@ -35,8 +35,8 @@ from ashare_planner.config import load_config  # noqa: E402
 from ashare_planner.data_fetcher import MarketDataFetcher  # noqa: E402
 from ashare_planner.screener.market_context import map_sina_sector_to_sw  # noqa: E402
 
-DEFAULT_LIMIT = 800
-DEFAULT_COUNT = 750
+DEFAULT_LIMIT = 1800
+DEFAULT_COUNT = 1500
 DEFAULT_WORKERS = 3
 
 
@@ -102,23 +102,68 @@ def cmd_fetch(args: argparse.Namespace) -> int:
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
     store = _store(cfg)
     fetcher = _make_fetcher(cfg)
-    snapshot = fetcher.fetch_market_snapshot(use_cache=True)
-    if snapshot is None or snapshot.empty:
-        print("[fetch] 全市场快照为空，无法选股池；请检查网络/数据源后重试", flush=True)
-        store.close()
-        return 1
-    picked = _select_pool(snapshot, args, fetcher)
+    from ashare_planner.backtest import universe as U
+
+    t0 = time.time()
+    delisted_note = ""
+    delist_dates: dict[str, str] = {}
+    if args.codes:
+        # 手工清单：不联网取全市场名单，也不并入退市股（用户明确指定了要抓哪些）
+        codes = [c.strip().zfill(6) for c in args.codes.split(",") if c.strip()]
+        picked = pd.DataFrame({"code": codes, "name": codes, "industry": [""] * len(codes), "list_date": "",
+                               "float_market_cap": 0.0, "delisted": False, "delist_date": ""})
+        source_note = "手工 --codes"
+        # 沿用库里已有的退市日期：退市股的新鲜度基准是退市日，否则每次都会被当成“数据过期”重抓
+        known = store.load_meta()
+        delist_dates = {c: known[c]["delist_date"] for c in codes
+                        if known.get(c, {}).get("delist_date")}
+    else:
+        # 全市场清单（东财，含申万二级行业/上市日/流通市值）；不可用时降级为本地快照
+        em_rows = U.fetch_eastmoney_universe()
+        sina_members = fetcher._sector_membership(use_cache=True)
+        if not em_rows.empty:
+            picked = U.build_pool(em_rows, sina_members, limit=args.limit, include_chinext=not args.no_chinext,
+                                  include_star=args.include_star, exclude_st=not args.include_st, today=time.strftime("%Y-%m-%d"))
+            source_note = f"东财全市场清单 {len(em_rows)} 只 → 申万一级 {picked['industry'].nunique()} 个行业"
+        else:
+            snapshot = fetcher.fetch_market_snapshot(use_cache=True)
+            if snapshot is None or snapshot.empty:
+                print("[fetch] 全市场清单与快照均不可用，无法构建股票池", flush=True)
+                store.close()
+                return 1
+            picked = _select_pool(snapshot, args, fetcher)
+            # 兜底池的行业列名是 sw，统一为 industry，避免下游 KeyError
+            if "sw" in picked.columns and "industry" not in picked.columns:
+                picked = picked.rename(columns={"sw": "industry"})
+            picked["delisted"] = False
+            picked["delist_date"] = ""
+            source_note = "本地快照兜底（东财清单不可用）"
+        # 并入已退市股票（消除幸存者偏差）；退市日期用于断点续传与“上市到退市”的完整生命周期
+        if args.include_delisted:
+            sse = U.fetch_sse_delisted()
+            szse = U.fetch_szse_delisted()
+            delisted = pd.concat([d for d in (sse, szse) if d is not None and not d.empty], ignore_index=True)
+            if not delisted.empty:
+                delisted = delisted[delisted["delist_date"].astype(str) >= "2020-01-01"]  # 只纳入近年退市（六年前仍在交易）
+                delisted["industry"] = "未知"
+                core = picked[~picked.get("delisted", pd.Series(False, index=picked.index)).fillna(False)].copy()
+                picked = pd.concat([core, delisted[["code", "name", "industry", "delist_date"]].assign(
+                    list_date="", float_market_cap=0.0, delisted=True)], ignore_index=True)
+                picked = picked.drop_duplicates(subset=["code"], keep="first")
+                delist_dates = {str(c): str(d or "") for c, d in zip(picked["code"], picked["delist_date"].fillna(""))
+                                if str(d or "")}
+                delisted_note = f"，其中退市股 {len(delist_dates)} 只（沪深交易所名单）"
     if picked.empty:
-        print("[fetch] 过滤后股票池为空（非ST主板/SW行业/成交额），请检查快照或 --codes", flush=True)
+        print("[fetch] 过滤后股票池为空，请检查筛选条件或 --codes", flush=True)
         store.close()
         return 1
     names = dict(zip(picked["code"], picked["name"]))
-    industry = dict(zip(picked["code"], picked["sw"]))
+    industry = dict(zip(picked["code"], picked.get("industry", pd.Series([""] * len(picked))).fillna("")))
     codes = picked["code"].tolist()
     workers = max(1, min(int(args.workers), 8))
-    print(f"[fetch] 目标 {len(codes)} 只（非ST主板、成交额降序、申万行业轮转覆盖 {picked['sw'].nunique()} 个行业），"
-          f"每只 {args.count} 根前复权日K（腾讯，随机抖动 0.2~0.5s + 指数退避重试），workers={workers}，写入 {store.path}", flush=True)
-    t0 = time.time()
+    dense = len(codes) - sum(1 for c in codes if c in delist_dates)
+    print(f"[fetch] 目标 {len(codes)} 只（{source_note}{delisted_note}），"
+          f"每只 {args.count} 根 {args.adjust} 日K（腾讯分页，随机抖动 0.2~0.5s + 指数退避重试），workers={workers}，写入 {store.path}", flush=True)
 
     def on_progress(i: int, n: int) -> None:
         now = time.time()
@@ -129,9 +174,13 @@ def cmd_fetch(args: argparse.Namespace) -> int:
     on_progress.last = 0.0  # type: ignore[attr-defined]
     res = fetch_history_to_store(store, fetcher, codes, names=names, industry_map=industry, count=args.count,
                                  progress=on_progress, workers=workers, force=args.force,
-                                 fetcher_factory=lambda: _make_fetcher(cfg))
+                                 fetcher_factory=lambda: _make_fetcher(cfg), delist_dates=delist_dates,
+                                 adjust=args.adjust)
+    cov = store.coverage()
     print(f"[fetch] 完成：成功 {res['ok']} 只，失败 {res['fail']} 只，跳过(已有足够历史) {res['skipped']} 只，"
-          f"最新交易日 {res.get('latest_date')}，用时 {time.time()-t0:.0f}s；库统计 {store.stats()}", flush=True)
+          f"最新交易日 {res.get('latest_date')}，用时 {time.time()-t0:.0f}s", flush=True)
+    print(f"[fetch] 库覆盖：{cov['stocks']} 只股票（退市 {cov['delisted']} 只），连续覆盖 {cov['dense_dates']} 个交易日"
+          f"（{cov['dense_start']} ~ {cov['dense_end']}），峰值单日 {cov['peak_daily_stocks']} 只", flush=True)
     store.close()
     return 0
 
@@ -189,13 +238,23 @@ def cmd_run(args: argparse.Namespace) -> int:
     walk = None
     if args.folds and args.folds > 1:
         walk = runner.walk_forward(folds=args.folds, progress=lambda f, n: print(f"  滚动验证 fold {f}/{n}", flush=True))
+    # 留出集：最后一段数据只评估一次，用来回答“去掉调参污染后是否仍有效”
+    hold = None
+    if not args.no_holdout:
+        try:
+            hold = runner.holdout(split=args.holdout_split,
+                                  progress=lambda key, i, n: print(f"  [holdout {key}] {i}/{n}", flush=True) if i % 100 == 0 else None)
+            hv = hold["holdout"]
+            print(f"  留出集 {hv['start']} ~ {hv['end']}（{hv['days']} 天，不参与调参）", flush=True)
+        except ValueError as exc:
+            print(f"  留出集跳过：{exc}", flush=True)
     out_dir = ROOT / "data/exports/backtest"
     out_dir.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d_%H%M%S")
-    md = runner.render_markdown(report, walk)
+    md = runner.render_markdown(report, walk, hold)
     (out_dir / f"backtest_{stamp}.md").write_text(md, encoding="utf-8")
     (out_dir / "backtest_latest.md").write_text(md, encoding="utf-8")
-    payload = {"report": report, "walk_forward": walk}
+    payload = {"report": report, "walk_forward": walk, "holdout": hold}
     (out_dir / "backtest_latest.json").write_text(json.dumps(payload, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
     print(md[:4000])
     print(f"\n[run] 完成，用时 {time.time()-t0:.0f}s；报告：{out_dir / 'backtest_latest.md'}")
@@ -207,12 +266,19 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="历史回测：四策略对照 + 历史抓取/实盘缓存同步")
     sub = parser.add_subparsers(dest="cmd", required=True)
     p_fetch = sub.add_parser("fetch", help="抓取/续传历史日K到 data/backtest/history.sqlite3")
-    p_fetch.add_argument("--limit", type=int, default=DEFAULT_LIMIT, help=f"股票池上限（默认 {DEFAULT_LIMIT}，按成交额降序+申万行业轮转）")
-    p_fetch.add_argument("--count", type=int, default=DEFAULT_COUNT, help=f"每只股票抓取根数（默认 {DEFAULT_COUNT}，约 3 年前复权日K）")
+    p_fetch.add_argument("--limit", type=int, default=DEFAULT_LIMIT, help=f"股票池上限（默认 {DEFAULT_LIMIT}，按流通市值降序）")
+    p_fetch.add_argument("--count", type=int, default=DEFAULT_COUNT, help=f"每只股票抓取根数（默认 {DEFAULT_COUNT}，约 6 年前复权日K）")
     p_fetch.add_argument("--codes", default="", help="指定代码列表（逗号分隔），优先于 --limit/--all")
-    p_fetch.add_argument("--all", action="store_true", help="抓取全部符合条件的非ST主板股票（忽略 --limit）")
+    p_fetch.add_argument("--all", action="store_true", help="抓取全部符合条件的股票（忽略 --limit）")
     p_fetch.add_argument("--workers", type=int, default=DEFAULT_WORKERS, help=f"并发线程数（默认 {DEFAULT_WORKERS}，上限 8）")
     p_fetch.add_argument("--force", action="store_true", help="忽略断点续传跳过，强制重抓全部目标股票")
+    p_fetch.add_argument("--include-delisted", action="store_true", default=True, help="并入沪深交易所已退市股票（消除幸存者偏差，默认开启）")
+    p_fetch.add_argument("--no-delisted", dest="include_delisted", action="store_false", help="不并入退市股（仅存活股票池）")
+    p_fetch.add_argument("--no-chinext", action="store_true", help="剔除创业板（300/301）")
+    p_fetch.add_argument("--include-star", action="store_true", help="纳入科创板（688/689）")
+    p_fetch.add_argument("--include-st", action="store_true", help="保留 ST/退市整理期股票")
+    p_fetch.add_argument("--adjust", choices=["hfq", "qfq"], default="hfq",
+                         help="复权口径：hfq 后复权（默认，回测用，保留真实收益率且不产生负价）/ qfq 前复权（仅对齐实盘）")
     p_fetch.set_defaults(func=cmd_fetch)
     p_sync = sub.add_parser("sync-live", help="将历史库近期日K同步到实盘日K缓存（解决量比冷启动）")
     p_sync.add_argument("--limit", type=int, default=0, help="只同步最近更新的前 N 只（默认 0=全部）")
@@ -225,6 +291,8 @@ def main() -> int:
     p_run = sub.add_parser("run")
     p_run.add_argument("--hold", type=int, default=20)
     p_run.add_argument("--folds", type=int, default=3)
+    p_run.add_argument("--no-holdout", action="store_true", help="跳过留出集验证（默认执行）")
+    p_run.add_argument("--holdout-split", type=float, default=0.75, help="开发集占比（默认 0.75，其余为留出集）")
     p_run.add_argument("--start", default=None)
     p_run.add_argument("--end", default=None)
     p_run.set_defaults(func=cmd_run)

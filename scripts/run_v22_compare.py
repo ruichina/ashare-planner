@@ -116,7 +116,8 @@ def render_compare(payload: dict[str, Any]) -> str:
     u = payload["universe"]
     variants = payload["variants"]
     loose = variants.get("LOOSE_AFTER")
-    lines = ["# V2.2 重构前后对照回测（策略选股口径 vs 统一执行引擎）", ""]
+    lines = ["# V2.2 重构前后对照回测（策略选股口径 vs 统一执行引擎）", "",
+             "> ⚠️ **样本内迭代声明**：V2.2 → V2.7 的每一版都在同一份 800 只 × 约 800 个交易日的旧样本上反复调参并按同一套指标挑选，版本间差异属于**样本内拟合**，不能当作样本外有效性证据。请看扩容后 2256 只（含退市股）报告 `backtest_latest.md` 的“时间顺序滚动验证”与“留出集单次验证”两节。", ""]
     lines += [f"- 生成时间：{payload['created_at']}",
               f"- 数据范围：{u['start']} ~ {u['end']}，{u['stocks']} 只股票，{u['trading_days']} 个交易日；最长持有 {payload['max_hold_days']} 日",
               f"- 对照口径：BEFORE = V2.1 旧评分口径（excess_market 线性加分、分位≥0.80 硬门槛、breakout 100>pullback 88>early 72、无情绪熔断/首次突破限流）；AFTER = V2.2 新口径（倒 U 型 RS、pullback 100>early 85>breakout 60、首次平台突破限流、量能/炸板率/弱势强制低吸、板块高潮冷却）。",

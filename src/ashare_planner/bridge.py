@@ -894,9 +894,20 @@ def action_dashboard(payload: dict[str, Any]) -> dict[str, Any]:
                 for fold in (bt.get("walk_forward") or {}).get("folds") or []:
                     folds.append({
                         "fold": fold.get("fold"), "start": fold.get("start"), "end": fold.get("end"),
-                        "strategies": {k: {"label": (v or {}).get("label"), "metrics": (v or {}).get("metrics") or {}} for k, v in (fold.get("strategies") or {}).items()},
+                        "trading_days": fold.get("trading_days"),
+                        "strategies": {k: {"label": (v or {}).get("label"), "metrics": (v or {}).get("metrics") or {},
+                                           "sufficient": (v or {}).get("sufficient")} for k, v in (fold.get("strategies") or {}).items()},
                     })
-                backtest = {"created_at": rep.get("created_at"), "universe": rep.get("universe"), "max_hold_days": rep.get("max_hold_days"), "strategies": strategies, "notes": rep.get("notes"), "folds": folds}
+                ho = bt.get("holdout") or None
+                holdout = None
+                if ho and ho.get("strategies"):
+                    holdout = {
+                        "split": ho.get("split"), "dev": ho.get("dev") or {}, "holdout": ho.get("holdout") or {},
+                        "warmup_days": ho.get("warmup_days"),
+                        "strategies": {k: {"label": (v or {}).get("label"), "metrics": (v or {}).get("metrics") or {},
+                                           "sufficient": (v or {}).get("sufficient")} for k, v in (ho.get("strategies") or {}).items()},
+                    }
+                backtest = {"created_at": rep.get("created_at"), "universe": rep.get("universe"), "max_hold_days": rep.get("max_hold_days"), "strategies": strategies, "notes": rep.get("notes"), "folds": folds, "holdout": holdout}
             except Exception:  # noqa: BLE001
                 backtest = None
         cfg = service.config
@@ -954,7 +965,14 @@ def action_dashboard(payload: dict[str, Any]) -> dict[str, Any]:
                     "created_at": backtest.get("created_at"), "universe": backtest.get("universe"), "max_hold_days": backtest.get("max_hold_days"),
                     "notes": backtest.get("notes"),
                     "strategies": {k: {"label": v.get("label"), "signal_count": v.get("signal_count"), "metrics": v.get("metrics")} for k, v in (backtest.get("strategies") or {}).items()},
-                    "folds": [{"fold": f.get("fold"), "start": f.get("start"), "end": f.get("end"), "returns_pct": {k: (v.get("metrics") or {}).get("total_return_pct") for k, v in (f.get("strategies") or {}).items()}} for f in backtest.get("folds") or []],
+                    "folds": [{"fold": f.get("fold"), "start": f.get("start"), "end": f.get("end"),
+                               "sufficient": {k: bool((v or {}).get("sufficient")) for k, v in (f.get("strategies") or {}).items()},
+                               "returns_pct": {k: (v.get("metrics") or {}).get("total_return_pct") for k, v in (f.get("strategies") or {}).items()}} for f in backtest.get("folds") or []],
+                    "holdout": ({"start": (backtest.get("holdout") or {}).get("holdout", {}).get("start"),
+                                 "end": (backtest.get("holdout") or {}).get("holdout", {}).get("end"),
+                                 "returns_pct": {k: (v.get("metrics") or {}).get("total_return_pct") for k, v in ((backtest.get("holdout") or {}).get("strategies") or {}).items()},
+                                 "sufficient": {k: bool((v or {}).get("sufficient")) for k, v in ((backtest.get("holdout") or {}).get("strategies") or {}).items()}}
+                                if backtest.get("holdout") else None),
                 }
             def _compact_plan(p: dict[str, Any]) -> dict[str, Any]:
                 return {k: p.get(k) for k in (

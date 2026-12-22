@@ -281,6 +281,8 @@ def render(payload: dict[str, Any]) -> str:
     lines = [
         "# V2.4 狙击方案大样本对比报告（V2.2 / V2.3 / V2.4 · LIVE_STRICT）",
         "",
+        "> ⚠️ **样本内迭代声明**：V2.2 → V2.7 的每一版都在同一份 800 只 × 约 800 个交易日的旧样本上反复调参并按同一套指标挑选，版本间差异属于**样本内拟合**，不能当作样本外有效性证据。请看扩容后 2256 只（含退市股）报告 `backtest_latest.md` 的“时间顺序滚动验证”与“留出集单次验证”两节。",
+        "",
         f"- 生成时间：{payload.get('created_at')}",
         f"- 样本：{meta.get('stocks', '—')} 只股票 / {meta.get('trading_days', '—')} 个交易日（{meta.get('start', '—')} ~ {meta.get('end', '—')}）",
         f"- 评估日密度：每 {meta.get('every', 5)} 个交易日采样一次，共 **{meta.get('eval_days', '—')} 个评估日**（全样本交易日历参与撮合/退出）",

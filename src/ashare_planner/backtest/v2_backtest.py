@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import math
 from typing import Any
 
 import pandas as pd
@@ -25,6 +26,14 @@ def _limit_pct(code: str, name: str = "") -> float:
     if str(code).startswith(("4", "8", "92")):
         return 30.0
     return 10.0
+
+
+def _amount_of(row: Any) -> float:
+    """当日成交额（元）：优先用历史库 amount，缺失时退回 收盘价×成交量×100 估算。"""
+    amt = row.get("amount")
+    if amt is not None and pd.notna(amt) and float(amt) > 0:
+        return float(amt)
+    return float(row.get("close") or 0.0) * float(row.get("volume") or 0.0) * 100.0
 
 
 class BacktestMarketContext:
@@ -136,7 +145,13 @@ class V2BacktestEngine:
                 if f is None or f.empty:
                     continue
                 ind = self.ctx.industry_map.get(code) or "未知"
-                amts = (pd.to_numeric(f["close"], errors="coerce") * pd.to_numeric(f["volume"], errors="coerce") * 100.0).fillna(0.0)
+                approx = pd.to_numeric(f["close"], errors="coerce") * pd.to_numeric(f["volume"], errors="coerce") * 100.0
+                if "amount" in f.columns:
+                    # 历史库 amount 是真实成交额（元），与复权口径无关；缺失/非正时才退回估算
+                    real = pd.to_numeric(f["amount"], errors="coerce")
+                    amts = real.where(real.notna() & (real > 0), approx).fillna(0.0)
+                else:
+                    amts = approx.fillna(0.0)
                 for d, a in zip(f["date"].astype(str).str[:10], amts):
                     if a <= 0:
                         continue
@@ -204,7 +219,7 @@ class V2BacktestEngine:
             touched = high >= pc * (1 + lim / 100.0) * 0.999
             sealed = close >= pc * (1 + lim / 100.0) * 0.999
             rows.append({"code": code, "name": str(row.get("name", "")), "close": close, "prev_close": pc, "high": high, "pct": pct,
-                         "touched": touched, "sealed": sealed, "amount": close * float(row.get("volume") or 0.0) * 100.0,
+                         "touched": touched, "sealed": sealed, "amount": _amount_of(row),
                          "industry": self.ctx.industry_map.get(code) or "未知", "idx": idx})
         total = max(1, len(rows))
         up = sum(1 for r in rows if r["pct"] > 0); down = sum(1 for r in rows if r["pct"] < 0); flat = total - up - down
@@ -212,7 +227,7 @@ class V2BacktestEngine:
         lim_down = sum(1 for r in rows if r["pct"] <= -(_limit_pct(r["code"], r["name"]) - 0.2))
         touched_n = sum(1 for r in rows if r["touched"])
         broken_rate = round(sum(1 for r in rows if r["touched"] and not r["sealed"]) / touched_n, 4) if touched_n > 0 else 0.0
-        # 量能比：当日全市场成交额 / 过去 5 日均额
+        # 量能比：当日全市场成交额 / 过去 5 日均额（历史库有 amount 时直接用，缺失才用 收盘×量×100 估算）
         total_amt = sum(r["amount"] for r in rows)
         prev_amts = []
         for k in range(1, 6):
@@ -222,7 +237,8 @@ class V2BacktestEngine:
                 if idx is None or idx - k < 0:
                     continue
                 rr = df.iloc[idx - k]
-                s += float(rr["close"]) * float(rr["volume"]) * 100.0
+                amt = rr.get("amount")
+                s += float(amt) if amt is not None and pd.notna(amt) and float(amt) > 0 else float(rr["close"]) * float(rr["volume"]) * 100.0
             prev_amts.append(s)
         prev_amts = [x for x in prev_amts if x > 0]
         vol_ratio = round(total_amt / (sum(prev_amts) / len(prev_amts)), 3) if prev_amts else None
@@ -382,9 +398,72 @@ class V2BacktestEngine:
         fr = self._v2_frames.get(code)
         if fr is None:
             atr_period = int((self._acfg.get("risk") or {}).get("atr_period", 14))
-            fr = compute_v2_frame(self.ctx.frame(code), atr_period)
+            f = self.ctx.frame(code)
+            # ctx.frame 已是 compute_v2_frame(df)（默认 atr_period=14）的结果；
+            # 默认口径下直接复用，避免对全样本再做一次重复滚动计算（省一倍内存与约 1~2 分钟 CPU）。
+            fr = f if int(atr_period) == 14 else compute_v2_frame(f, atr_period)
             self._v2_frames[code] = fr
         return fr
+
+    def _passes_v25_prefilter(self, a: dict[str, Any], idx: int) -> bool:
+        """V2.5 开启时的廉价必要条件预筛（与 analyze_frame/evaluate_one 的判定严格一致）。
+
+        V2.5 回测里 evaluate_one 只保留 stage=="pullback" 的标的；而 stage=="pullback" 需要
+        trend_ok 且 V2.5 回踩形态成立。这里先用 numpy 数组判掉必然不满足趋势 / 缩量 / 止跌 /
+        成交额 / 涨幅硬门槛的股票，避免对其调用昂贵的 analyze_frame（只读 idx 及之前，无未来函数）。
+        任何一项不满足都只代表"必然不是候选"，因此不会改变最终信号集合。
+        """
+        close = float(a["close"][idx])
+        if not (close > 0.0):
+            return False
+        ma5 = float(a["ma5"][idx]); ma10 = float(a["ma10"][idx])
+        ma20 = float(a["ma20"][idx]); ma60 = float(a["ma60"][idx])
+        if any(math.isnan(x) for x in (ma5, ma10, ma20, ma60)):
+            return False
+        tcfg = self._acfg.get("trend", {}) or {}
+        if tcfg.get("require_price_above_ma20", True) and close < ma20:
+            return False
+        if tcfg.get("require_price_above_ma60", True) and close < ma60:
+            return False
+        if tcfg.get("require_ma_alignment", True) and not (ma5 >= ma10 >= ma20):
+            return False
+        sd20 = int(tcfg.get("ma20_slope_days", 5))
+        sd60 = int(tcfg.get("ma60_slope_days", 10))
+        if idx - max(sd20, sd60) < 0:
+            return False
+        ma20_prev = float(a["ma20"][idx - sd20])
+        ma60_prev = float(a["ma60"][idx - sd60])
+        ma20_slope = (ma20 / ma20_prev - 1.0) * 100.0 / sd20 if ma20_prev > 0 else 0.0
+        ma60_slope = (ma60 / ma60_prev - 1.0) * 100.0 / sd60 if ma60_prev > 0 else 0.0
+        if ma20_slope < float(tcfg.get("ma20_slope_min_pct", 0.05)):
+            return False
+        if ma60_slope < float(tcfg.get("ma60_slope_min_pct", -0.02)):
+            return False
+        pcfg = ((self._acfg.get("v25") or {}).get("pullback") or {})
+        vr_raw = float(a["volume_ratio_20"][idx])
+        vr = vr_raw if not math.isnan(vr_raw) else 0.0
+        if vr > float(pcfg.get("shrink_volume_max", 1.0)):
+            return False
+        lower_raw = float(a["lower_shadow_ratio"][idx])
+        lower = lower_raw if not math.isnan(lower_raw) else 0.0
+        if not (close > float(a["open"][idx]) or lower >= float(pcfg.get("min_lower_shadow_ratio", 0.8))):
+            return False
+        if not (float(a["low"][idx]) > 0.0):
+            return False
+        # evaluate_one 的静态硬门槛（rec 中 turnover_rate=8.0、float_market_cap=8e9 恒通过）
+        hcfg = self.cfg.get("hard_filters", {}) or {}
+        # 成交额优先用真实 amount（与复权口径无关）；后复权价×量会放大成交额，不能用来估算
+        amt_raw = float(a["amount"][idx]) if "amount" in a else 0.0
+        amount = amt_raw if (not math.isnan(amt_raw) and amt_raw > 0.0) else close * float(a["volume"][idx]) * 100.0
+        if amount < float(hcfg.get("min_amount_yuan", 1e8)):
+            return False
+        chg = float(a["pct_chg"][idx])
+        if chg > float(hcfg.get("max_change_pct", 9.8)):
+            return False
+        upper = round(float(a["upper_shadow_ratio"][idx]), 2)
+        if chg > 3.0 and upper > float(hcfg.get("exclude_upper_shadow_pct", 4.5)):
+            return False
+        return True
 
     def generate(self, date: str, *, details: bool = False) -> list[dict[str, Any]]:
         bmctx, regime = self._day(date)
@@ -393,29 +472,38 @@ class V2BacktestEngine:
         out: list[dict[str, Any]] = []
         # 行业内分位：用当日全样本（所有股票）的 ret20 排名
         ind_peers: dict[str, list[float]] = {}
-        all_rows: list[tuple[str, dict[str, Any], float]] = []
+        all_rows: list[tuple[str, int, float]] = []
         for code, df in self.ctx.panel.items():
             idx = self.ctx.row_index(code, date)
             if idx is None or idx < 70:
                 continue
-            f = self.ctx.frame(code)
-            row = f.iloc[idx]
-            r20 = float(row["ret20"]) if pd.notna(row["ret20"]) else 0.0
+            a = self.ctx.arrays(code)
+            if not a:
+                continue
+            r20_raw = float(a["ret20"][idx])
+            r20 = r20_raw if not math.isnan(r20_raw) else 0.0
             ind = self.ctx.industry_map.get(code) or "未知"
             ind_peers.setdefault(ind, []).append(r20)
-            all_rows.append((code, row, r20))
-        for code, row, r20 in all_rows:
+            all_rows.append((code, idx, r20))
+        v25_on = bool((self.cfg.get("v25") or {}).get("enabled"))
+        for code, idx, r20 in all_rows:
+            if v25_on and not self._passes_v25_prefilter(self.ctx.arrays(code), idx):
+                continue
             ind = self.ctx.industry_map.get(code) or "未知"
             peers = ind_peers.get(ind) or []
             perc = round(sum(1 for x in peers if x <= r20) / len(peers), 4) if peers else None
-            idx = self.ctx.row_index(code, date)
-            metrics = analyze_frame(self._v2_frame(code), idx, self._acfg)
+            f = self._v2_frame(code)
+            row = f.iloc[idx]
+            metrics = analyze_frame(f, idx, self._acfg)
             if metrics is None:
                 continue
             name = str(row.get("name", code))
+            amt_raw = row.get("amount")
+            rec_amount = (float(amt_raw) if (amt_raw is not None and pd.notna(amt_raw) and float(amt_raw) > 0)
+                          else float(row["close"]) * float(row["volume"]) * 100.0)
             rec = {
                 "code": code, "name": name, "price": float(row["close"]), "change_pct": float(row.get("pct_chg", 0.0) or 0.0),
-                "amount": float(row["close"]) * float(row["volume"]) * 100.0, "turnover_rate": 8.0, "float_market_cap": 8e9,
+                "amount": rec_amount, "turnover_rate": 8.0, "float_market_cap": 8e9,
                 "stale": False, "adjust": "qfq", "sw_industry": ind,
                 "volume_ratio_20": metrics.get("volume_ratio_20"), "volume": row["volume"],
                 "leader_percentile": perc,

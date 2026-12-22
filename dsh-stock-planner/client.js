@@ -2478,7 +2478,7 @@ window.__ModuleLoader__.load({
     function BacktestView(props) {
       const bt = props.dash?.backtest ?? null
       if (!bt) return h('div', { className: 'sp-stack' }, [
-        h(PageHeader, { key: 'head', title: '历史回测 · 四策略对照' }),
+        h(PageHeader, { key: 'head', title: '历史回测 · 策略对照' }),
         h(Notice, { key: 'n', title: '暂无回测结果', body: '尚未找到 data/exports/backtest/backtest_latest.json；可先用原项目命令行运行 backtest.py 生成。' }),
       ])
       const picked = props.picked ?? 'C'
@@ -2494,6 +2494,21 @@ window.__ModuleLoader__.load({
       const bucketKeys = Object.keys(buckets)
       const m = cur?.metrics ?? {}
       const foldCol = keys.length > 0 ? `${(68 / keys.length).toFixed(2)}%` : '0%'
+      const ho = bt.holdout ?? null
+      const holdStrat = ho?.strategies ?? {}
+      const thinAll = keys.filter((k) => Number(bt.strategies?.[k]?.metrics?.trades_closed ?? 0) < 30)
+      const posHold = Object.keys(holdStrat).filter((k) => Number(holdStrat[k]?.metrics?.total_return_pct ?? 0) > 0)
+      const suffHold = Object.keys(holdStrat).filter((k) => holdStrat[k]?.sufficient)
+      const honest = [
+        uni.evaluable_days != null
+          ? `样本 ${uni.stocks ?? '—'} 只（含退市 ${uni.delisted_stocks ?? 0} 只）× ${uni.evaluable_days} 个可评估交易日（已剔除 ${uni.warmup_days ?? 0} 天预热，原始 ${uni.trading_days ?? '—'} 天）。`
+          : `${uni.stocks ?? '—'} 只股票 × ${uni.trading_days ?? '—'} 个交易日。`,
+        thinAll.length ? `平仓不足 30 笔、指标不可解读：${thinAll.join(' / ')}。` : '各策略平仓笔数均 ≥ 30 笔。',
+        ho
+          ? `留出集 ${ho.holdout?.start ?? '—'} ~ ${ho.holdout?.end ?? '—'}（${ho.holdout?.days ?? '—'} 天，未参与调参）：${posHold.length ? `正收益 ${posHold.join(' / ')}` : '无策略取得正收益'}；平仓 ≥ 30 笔的策略：${suffHold.join(' / ') || '无'}。`
+          : '未生成留出集结果。',
+        '历史回测仅作研发对照，不构成实盘收益承诺；留出集反复查看后也会失效。',
+      ].join(' ')
       const select = keys.length === 0 ? null : h('select', { key: 'pick', className: 'sp-select', value: effective ?? '', onChange: (e) => setPicked(e.target.value), 'aria-label': '选择策略' }, keys.map((k) => h('option', { key: k, value: k }, bt.strategies[k].label ?? k)))
       const kpiCards = [
         h(Card, { key: 'tr', label: '总收益', value: signedPct(m.total_return_pct), color: toneOf(m.total_return_pct), sub: cur?.label ?? '' }),
@@ -2504,18 +2519,18 @@ window.__ModuleLoader__.load({
         h(Card, { key: 'eq', label: '期末权益', value: money(m.final_equity), sub: `交易费用 ${money(m.total_fees)}` }),
       ]
       return h('div', { className: 'sp-stack' }, [
-        h(PageHeader, { key: 'head', title: '历史回测 · 四策略对照' }, select),
+        h(PageHeader, { key: 'head', title: '历史回测 · 策略对照' }, select),
         h('div', { key: 'layout', className: 'sp-backtest-layout' }, [
           h(Panel, { key: 'params' }, [
             h(PanelHead, { key: 'ph', title: '回测参数' }),
             h('dl', { key: 'kv', className: 'sp-kv' }, [
-              ['样本', `${uni.stocks ?? '—'} 只`],
-              ['交易日', `${uni.trading_days ?? '—'} 个交易日`],
+              ['样本', `${uni.stocks ?? '—'} 只${uni.delisted_stocks != null ? `（其中已退市 ${uni.delisted_stocks} 只）` : ''}`],
+              ['可评估交易日', `${uni.evaluable_days ?? '—'} 天${uni.warmup_days ? `（另有 ${uni.warmup_days} 天预热）` : ''}`],
               ['区间', `${uni.start ?? '—'} ~ ${uni.end ?? '—'}`],
               ['最长持有', `${bt.max_hold_days ?? '—'} 日`],
               ['生成于', String(bt.created_at ?? '').replace('T', ' ').slice(0, 16)],
             ].flatMap(([k, v]) => [h('dt', { key: `k${k}` }, k), h('dd', { key: `v${k}`, className: 'sp-mono' }, v)])),
-            h('div', { key: 'warn', style: { marginTop: 12 } }, h(RiskNotice, { tone: 'warn', title: '诚实结论', body: '本次小样本、该市场区间内四套策略均为负收益（D 回踩相对最好），没有任何一套已被证明具有稳定正收益；评分越高短期表现反而越差。仅作研发对照，不构成实盘盈利预期。' })),
+            h('div', { key: 'warn', style: { marginTop: 12 } }, h(RiskNotice, { tone: 'warn', title: '诚实结论', body: honest })),
           ]),
           h('div', { key: 'right', className: 'sp-backtest-right' }, [
             h('div', { key: 'kpis', className: 'sp-kpis' }, kpiCards),
@@ -2551,19 +2566,42 @@ window.__ModuleLoader__.load({
                 h(EquityChart, { key: 'c', points: curve, height: 190 }),
               ]),
               h(Panel, { key: 'folds' }, [
-                h(PanelHead, { key: 'ph', title: '时间顺序滚动验证（3 折）' }),
+                h(PanelHead, { key: 'ph', title: `时间顺序滚动验证（${(bt.folds ?? []).length} 折，不足 30 笔标 ⚠）` }),
                 h('div', { key: 'wrap', className: 'sp-table-wrap' }, h('table', { className: 'sp-table sp-table-dense' }, [
                   h('colgroup', { key: 'c' }, [h('col', { key: 'f', style: { width: '8%' } }), h('col', { key: 'r', style: { width: '24%' } }), ...keys.map((k) => h('col', { key: k, style: { width: foldCol } }))]),
                   h('thead', { key: 'h' }, h('tr', {}, ['折', '区间', ...keys.map((k) => `策略${k}`)].map((c, i) => h('th', { key: c, className: i >= 2 ? 'num' : undefined }, c)))),
                   h('tbody', { key: 'b' }, (bt.folds ?? []).map((f) => h('tr', { key: f.fold }, [
                     h('td', { key: 'f', className: 'num muted' }, String(f.fold)),
                     h('td', { key: 'r', className: 'muted wrap' }, `${f.start} ~ ${f.end}`),
-                    ...keys.map((k) => { const fm = f.strategies?.[k]?.metrics ?? {}; return h('td', { key: k, className: 'num', style: { color: toneOf(fm.total_return_pct) } }, signedPct(fm.total_return_pct)) }),
+                    ...keys.map((k) => { const st = f.strategies?.[k] ?? {}; const fm = st.metrics ?? {}; const thin = st.sufficient === false; return h('td', { key: k, className: 'num', style: { color: toneOf(fm.total_return_pct) }, title: thin ? `样本不足：平仓 ${fm.trades_closed ?? 0} 笔（< 30）` : `平仓 ${fm.trades_closed ?? '—'} 笔` }, [signedPct(fm.total_return_pct), thin ? h('span', { key: 'w', className: 'sp-amber' }, ' ⚠') : null]) }),
                   ]))),
                 ])),
-                h('div', { key: 'note', className: 'sp-hint', style: { marginTop: 8 } }, '样本外验证以时间顺序滚动窗口进行，禁止使用未来数据；已知偏差：免费接口无法还原历史 ST/退市/停牌状态与当时全市场股票池，存在幸存者偏差与样本期偏差。成交假设：T 日收盘出信号、T+1 开盘买入（涨停/高开超追高上限不买），含佣金、印花税、过户费与滑点。'),
+                h('div', { key: 'note', className: 'sp-hint', style: { marginTop: 8 } }, '各折只使用可评估交易日（已剔除预热），不做参数拟合，是同一套规则在不同时段的稳定性检验；带 ⚠ 的格子平仓不足 30 笔，只说明产生了几笔交易，不能当成策略失效/有效的证据。已知偏差：免费接口无法还原历史 ST/停牌状态与当时全市场成分；股票池按当前流通市值取样，存在选样偏差与样本期偏差（退市股已按交易所名单并入）。成交假设：T 日收盘出信号、T+1 开盘买入（涨停/高开超追高上限不买），含佣金、印花税、过户费与滑点。'),
               ]),
             ]),
+            ho ? h('div', { key: 'hold', style: { marginTop: 12 } }, [
+              h(Panel, { key: 'p' }, [
+                h(PanelHead, { key: 'ph', title: `留出集单次验证（开发集前 ${Math.round(Number(ho.split ?? 0.75) * 100)}% · 留出集 ${ho.holdout?.start ?? '—'} ~ ${ho.holdout?.end ?? '—'}，${ho.holdout?.days ?? '—'} 天）` }),
+                h('div', { key: 'wrap', className: 'sp-table-wrap' }, h('table', { className: 'sp-table sp-table-dense' }, [
+                  h('thead', { key: 'h' }, h('tr', {}, ['策略', '平仓笔数', '胜率', '盈亏比', '盈利因子', '总收益', '年化', '最大回撤', '样本'].map((c, i) => h('th', { key: c, className: i === 0 ? undefined : 'num' }, c)))),
+                  h('tbody', { key: 'b' }, Object.keys(holdStrat).map((k) => {
+                    const st = holdStrat[k] ?? {}; const mm = st.metrics ?? {}
+                    return h('tr', { key: k }, [
+                      h('td', { key: 'l', className: 'strong wrap' }, st.label ?? k),
+                      h('td', { key: 'n', className: 'num' }, String(mm.trades_closed ?? '—')),
+                      h('td', { key: 'w', className: 'num' }, `${fixed(mm.win_rate_pct, 2)}%`),
+                      h('td', { key: 'p', className: 'num' }, fixed(mm.payoff_ratio, 2)),
+                      h('td', { key: 'pf', className: 'num' }, fixed(mm.profit_factor, 2)),
+                      h('td', { key: 'tr', className: 'num', style: { color: toneOf(mm.total_return_pct) } }, signedPct(mm.total_return_pct)),
+                      h('td', { key: 'an', className: 'num', style: { color: toneOf(mm.annualized_return_pct) } }, signedPct(mm.annualized_return_pct)),
+                      h('td', { key: 'dd', className: 'num sp-amber' }, pct(mm.max_drawdown_pct, 2, false)),
+                      h('td', { key: 's', className: 'num' }, st.sufficient ? '充足' : '不足 ⚠'),
+                    ])
+                  })),
+                ])),
+                h('div', { key: 'note', className: 'sp-hint', style: { marginTop: 8 } }, `开发集 ${ho.dev?.start ?? '—'} ~ ${ho.dev?.end ?? '—'}（${ho.dev?.days ?? '—'} 天）用于调参，留出集只跑一次。留出集是本次报告中唯一不含调参污染的绩效数字，应优先于全区间结果；样本不足时只能证伪“收益来源稳定”，不能证明策略有效。`),
+              ]),
+            ]) : null,
             h('div', { key: 'row2', className: 'sp-grid-2' }, [
               h(Panel, { key: 'fwd' }, [
                 h(PanelHead, { key: 'ph', title: '信号前向收益' }),
